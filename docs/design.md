@@ -14,6 +14,8 @@ knows when energy is cheap, Heat Habits knows what each room needs.
 | Feature | What it does | Phase |
 |---|---|---|
 | Learns your temperatures | Every change at the wall or in the app is a lesson: room, day, time, conditions, old → new. Reads past changes from HA history at set-up, so it doesn't start blank | MVP |
+| Tell it how it feels | "Too cold / just right / too warm" for a room, now or for a past stretch ("the last few days"), without touching the setpoint. A complaint is a lesson too, weighed against the conditions in that stretch | MVP |
+| What would it have done? | Replays recorded history through Heat Habits and shows, hour by hour, what it would have suggested or set, and why. Its first test, and how any change is checked before it goes live | MVP |
 | Suggests, then sets | Suggest mode publishes a setpoint with its reasons. Auto, per room, writes the real thermostat once its suggestions match what people set | MVP / v0.2 |
 | Trusts the right thermometer | Blends every temperature sensor in the room's area, learns each one's bias, and stops believing one that sits in direct sun (section 2) | MVP |
 | Feels-like temperature | Corrects air temperature for cold glass, a warm floor and sun on people (section 2) | MVP |
@@ -175,7 +177,9 @@ price advice sensor (optional). Presence is HA's own: `zone.home`. Rooms as
 config subentries: HA area; real `climate`; temperature sensors (pre-ticked
 from the area); optional humidity, lux, covers, floor probe, heating-state
 entity, open-plan neighbours; façade direction; glass amount; heating type
-(screed underfloor / thin underfloor / radiators / air). Options: clamps, step
+(screed underfloor / thin underfloor / radiators / air); room type (bathroom /
+living / bedroom: how much the floor counts, how low the band may go).
+Options: clamps, step
 size, boost rise.
 
 **Entities per room** (one device per room):
@@ -209,8 +213,14 @@ is met.
 - **v0.1 "Learns, touches nothing".** Hub + rooms; blended room temperature
   with sensor biases; lessons from manual changes (with history bootstrap);
   thermal model and heating check; feels-like with fixed priors; suggested
-  setpoint with reasons; time to temperature; agreement score; diagnostics.
-  Safe to run beside anything.
+  setpoint with reasons; time to temperature; agreement score; comfort
+  reports ("too cold" etc., also for a past stretch); a replay that runs
+  saved history through it; diagnostics. Safe to run beside anything.
+- **Replay snapshots.** HA's recorder purges raw history after 10 days, and
+  hourly statistics keep temperatures but not setpoints or valve pulses. A
+  replay case is a saved snapshot of those entities (a small export tool, in
+  the repo's test data with entity IDs made generic), so a case can be
+  rerun after every change.
 - **v0.2 "Takes the wheel".** Auto wrapper, manual-change holds, warm on time
   (early start and early stop), away from `zone.home` with warm-up for a known
   return.
