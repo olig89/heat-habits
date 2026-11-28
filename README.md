@@ -1,0 +1,10 @@
+# Heat Habits
+
+A learning thermostat for Home Assistant: it learns each room's preferred
+temperature from the changes you make, learns how fast each room heats (built
+for slow systems like underfloor heating on screed), and suggests or sets
+setpoints that feel right and arrive on time. It works with
+[Watt Window](https://github.com/olig89/watt-window) instead of fighting it.
+
+**Status: design only. Nothing to install yet.** Read the design in
+[docs/design.md](docs/design.md).
