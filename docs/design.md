@@ -125,11 +125,15 @@ per room, with strong priors so a few odd changes can't swing them.
 2. **Each sensor's bias** against the room consensus: steady, and with the sun.
 3. **Each room's thermal response**, a small grey-box model fitted nightly
    from recorder history:
-   `dT/dt = a·heating·(T_flow − T) − b·(T − T_out) + c·sun + d`, with a dead
+   `dT/dt = a·heating·(T_flow − T) − b·(T − T_out) + e·(T_neighbours − T) + c·sun + d`, with a dead
    time. It gives heat-up rate (K/h) now, lag (screed: 1–4 h), coast after the
    valve shuts, and loss to outside. `heating` is the valve/actuator state or
-   `hvac_action`; `T_flow` is the flow temperature if known, so the model sees
-   that a price boost heats faster.
+   `hvac_action`, read as a duty cycle over the last ~30–60 min, because many
+   actuators pulse their valves (PWM) every few minutes. `T_flow` is the flow
+   temperature if known, so the model sees that a price boost heats faster.
+   Rooms open to halls or stairwells gain heat from their neighbours: the
+   model has a term for the neighbours' temperature, so a room that never
+   calls for heat can still be explained.
 4. **Whether heating works.** If a room warms the same with its heating on or
    off, the valve isn't doing anything. The room is flagged; Heat Habits still
    suggests, but won't promise times it can't keep or switch the room to Auto.
