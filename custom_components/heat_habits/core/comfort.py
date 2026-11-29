@@ -64,7 +64,7 @@ def feels_like(conditions: Conditions, room: RoomConfig) -> FeelsLike | None:
     parts: list[tuple[str, str, float]] = []  # (code, text, MRT delta)
 
     walls = window_walls(room)
-    if conditions.t_out is not None:  # summed over the window walls, bounded
+    if walls and conditions.t_out is not None:  # summed over the window walls, bounded
         view_glass = min(sum(GLASS_VIEW[g] for _, g in walls), GLASS_VIEW_MAX)
         glass = -view_glass * GLASS_K * (t - conditions.t_out)
         parts.append(("glass", "the windows feel {}", glass))
@@ -89,7 +89,9 @@ def feels_like(conditions: Conditions, room: RoomConfig) -> FeelsLike | None:
 
     # Role 1: sun on people through the glass.
     cover = 1.0 if conditions.cover_open is None else conditions.cover_open
-    if len(conditions.sun_walls) == len(walls):  # each wall's sun × its glass
+    if not walls:  # no windows: no sun through glass
+        per = []
+    elif len(conditions.sun_walls) == len(walls):  # each wall's sun × its glass
         per = [s * SUN_GLASS[g] for s, (_, g) in zip(conditions.sun_walls, walls, strict=True)]
     else:  # one value for the room (a lux sensor): through its most glazed wall
         per = [conditions.sun_on_facade * max(SUN_GLASS[g] for _, g in walls)]

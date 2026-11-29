@@ -49,11 +49,19 @@ def compass_name(bearing: float) -> str:
 
 
 def window_walls(room: RoomConfig) -> tuple[tuple[float | None, GlassAmount], ...]:
-    """(bearing, glass) per window wall: ``room.windows``, else the legacy single
-    ``(facade, glass)`` (bearing None when the façade isn't known: its glass still loses heat)."""
+    """(bearing, glass) per window wall: ``room.windows``; else, for a room configured before
+    HH-23 (a ``facade`` and no ``windows``), the legacy single ``(facade, glass)``; else none.
+
+    An empty ``windows`` with no ``facade`` means no windows to speak of: no glass loss and no
+    sun through glass (HH-24). The HA layer stores rooms with ``facade`` None (it moved the
+    legacy façade into ``windows``), so only a hand-written config or an old snapshot with a
+    ``facade`` takes the legacy path.
+    """
     if room.windows:
         return tuple((d.bearing, g) for d, g in room.windows)
-    return ((room.facade, room.glass),)
+    if room.facade is not None:
+        return ((room.facade, room.glass),)
+    return ()
 
 
 @dataclass(frozen=True, slots=True)

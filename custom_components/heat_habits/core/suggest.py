@@ -39,6 +39,7 @@ AGREEMENT_MIN_N = 10
 EFFECT_BEFORE = timedelta(minutes=1)
 LESSONS_SHOWN = 8           # "n of the last 8 ..."
 PART_MIN = 0.05             # K: smaller feels-like parts aren't reasons
+WARM_IDLE = "the room is warmer than its setpoint without heating: no change suggested"
 _MANUAL = {ChangeSource.APP, ChangeSource.WALL}
 _DAYS = ("Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays")
 _FEELING = {Feeling.TOO_COLD: "too cold", Feeling.JUST_RIGHT: "just right", Feeling.TOO_WARM: "too warm"}
@@ -104,7 +105,8 @@ def suggest(*, now: datetime, room: RoomConfig, slot: Slot, preferred_feels_like
             heating_effect: HeatingEffect = HeatingEffect.UNKNOWN,
             lessons: Sequence[Lesson] = (), conditions: Conditions | None = None,
             reports: Sequence[ComfortReport] = (), tz: str = "UTC",
-            beyond_reach: bool = False) -> Suggestion:
+            beyond_reach: bool = False, current_setpoint: float | None = None,
+            warm_idle: bool = False) -> Suggestion:
     """``preferred_feels_like - correction + thermostat_sensor_bias``, clamped and rounded.
 
     The explanation leads with the setpoint and names the feels-like target in
@@ -129,9 +131,15 @@ def suggest(*, now: datetime, room: RoomConfig, slot: Slot, preferred_feels_like
         reasons.append(basis)
     if report:
         reasons.append(report)
+    held = False
     if not basis and not report:
         reasons.append(Reason(code="default", text=f"no changes learnt for {slot.label} yet, so it keeps "
                                                    "what the current setpoint felt like when it was set"))
+        # The default alone never raises the setpoint of a room already above it with the heating idle.
+        if warm_idle and current_setpoint is not None:
+            reasons.append(Reason(code="warm_idle", text=WARM_IDLE))
+            if setpoint > current_setpoint:
+                setpoint, held = current_setpoint, True
     parts = sorted((p for p in feels_like.parts if p.delta is not None and abs(p.delta) >= PART_MIN),
                    key=lambda p: -abs(p.delta or 0.0))
     reasons += [Reason(code=p.code, text=p.text, delta=round(-(p.delta or 0.0), 3)) for p in parts]
@@ -162,6 +170,8 @@ def suggest(*, now: datetime, room: RoomConfig, slot: Slot, preferred_feels_like
     if why:
         explanation += f": {_join(why)}"
     explanation += f", so the thermostat gets {setpoint:.1f}"
+    if held:  # the setpoint stays where it is
+        explanation = f"{setpoint:.1f}: {WARM_IDLE}, so the thermostat stays at {setpoint:.1f}"
     if heating_effect is HeatingEffect.NONE:
         explanation += " (but heating doesn't seem to change this room's temperature)"
 
