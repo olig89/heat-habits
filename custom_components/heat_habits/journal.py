@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from homeassistant.components.logbook import async_log_entry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import Context, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
@@ -58,8 +58,12 @@ def async_attach(hass: HomeAssistant, runtime: HeatHabitsRuntime) -> None:
     def on_report(room: RoomConfig, report: ComfortReport) -> None:
         async_log_entry(hass, room.name, report_message(report), DOMAIN, entity_id(room))
 
+    def on_write(room: RoomConfig, text: str, context: Context) -> None:
+        async_log_entry(hass, room.name, text, DOMAIN, entity_id(room), context=context)
+
     runtime.lesson_listeners.append(on_lessons)
     runtime.report_listeners.append(on_report)
+    runtime.write_listeners.append(on_write)
 
 
 @callback

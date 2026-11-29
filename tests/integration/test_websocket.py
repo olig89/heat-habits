@@ -91,7 +91,10 @@ async def test_subscribe_shows_the_rooms(
     event = (await client.receive_json())["event"]
     assert event["version"] == VERSION and event["set_up"] and event["loaded"]
     assert event["hub"]["outdoor"] == house["outdoor"]
-    assert event["options"] == {"clamp_min": 16.0, "clamp_max": 26.0, "step": 0.5, "open_meteo": True}
+    assert event["options"] == {"clamp_min": 16.0, "clamp_max": 26.0, "step": 0.5, "open_meteo": True,
+                                "pause_while_entity": None, "pause_while_states": []}
+    assert event["pause"] == {"on": False, "paused": False, "reason": None}
+    assert event["rooms"][0]["auto"]["allowed"] is False
     assert event["sunshine"]["credit"] == "Weather data by Open-Meteo.com (CC BY 4.0)"
     (room,) = event["rooms"]
     assert (room["id"], room["name"], room["mode"]) == (house["study"], "Study", "suggest")
@@ -300,3 +303,20 @@ async def test_room_detail_says_who(
     who = {r["feeling"]: r["who"] for r in detail["reports"]}
     assert who == {"too_cold": hass_admin_user.name, "too_warm": "Someone"}
     assert {r["what"] for r in detail["reports"]} == {"too cold", "too warm"}
+
+
+async def test_auto_confirmation_pause_and_try_again(hass: HomeAssistant, house, hass_ws_client) -> None:
+    """HH-37: Auto needs a confirmation until unlocked; Pause Auto and Try again are open to everyone."""
+    client = await hass_ws_client(hass)
+    runtime = house["entry"].runtime_data
+    study = house["study"]
+    reply = await _call(client, type="heat_habits/set_mode", room_id=study, mode="auto")
+    assert reply["error"]["code"] == "auto_needs_confirmation"
+    reply = await _call(client, type="heat_habits/set_mode", room_id=study, mode="auto", confirm=True)
+    assert reply["success"] and runtime.mode(study) == "auto"
+    assert (await _call(client, type="heat_habits/set_pause", on=True))["success"]
+    assert runtime.writer.pause_auto
+    assert (await _call(client, type="heat_habits/set_pause", on=False))["success"]
+    runtime.store.room(study)["writes_stopped"] = {"why": "x", "config": "?"}
+    assert (await _call(client, type="heat_habits/retry_writes", room_id=study))["success"]
+    assert runtime.store.room(study)["write_retry"] is True

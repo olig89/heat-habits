@@ -45,7 +45,8 @@ async def test_ids_clear_of_the_rooms_own_sensors(hass: HomeAssistant, freezer: 
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done(wait_background_tasks=True)
 
-    ids = {e.entity_id for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)}
+    ids = {e.entity_id for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+           if e.config_subentry_id}  # the room's own (the hub's Pause Auto switch isn't a room's)
     assert ids == {
         *(f"sensor.study_heat_habits_{k}" for k in ("temperature", "feels_like", "suggested_setpoint",
                                                      "time_to_temperature", "heat_up_rate", "heating_effect",

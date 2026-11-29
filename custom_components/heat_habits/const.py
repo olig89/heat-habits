@@ -25,6 +25,11 @@ DEFAULT_CLAMP_MIN = 16.0
 DEFAULT_CLAMP_MAX = 26.0
 DEFAULT_STEP = 0.5
 OPTION_KEYS = (CONF_CLAMP_MIN, CONF_CLAMP_MAX, CONF_STEP)  # copied into RoomConfig
+# Auto (HH-37). Heat Habits' own writes carry this fixed parent context id (a valid ULID, so the
+# recorder keeps it): the classifier reads them as an automation, never as a person.
+AUTO_PARENT_ID = "01KB4HEA7HAB175AVT0WR1TE5S"
+CONF_PAUSE_WHILE_ENTITY = "pause_while_entity"  # "Pause Auto while…": this entity…
+CONF_PAUSE_WHILE_STATES = "pause_while_states"  # …is in one of these states
 CONF_OPEN_METEO = "open_meteo"  # fetch sunshine from Open-Meteo (HH-18b); on unless turned off
 DEFAULT_OPEN_METEO = True
 LIMIT_LOWEST = 5.0    # the options flow accepts clamps within these

@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
     from homeassistant.helpers.typing import ConfigType
 
-PLATFORMS: list[str] = ["button", "select", "sensor"]
+PLATFORMS: list[str] = ["button", "select", "sensor", "switch"]
 
 
 def _config_entry_only(config: dict[str, Any]) -> dict[str, Any]:
@@ -137,6 +137,11 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     from .storage import HabitsStore
 
     await HabitsStore(hass, entry.entry_id).async_remove()
+    from homeassistant.helpers import issue_registry as ir
+
+    for sub in entry.subentries.values():  # no repair issue outlives the hub
+        if sub.unique_id:
+            ir.async_delete_issue(hass, DOMAIN, f"writes_failed_{sub.unique_id}")
     if hass.data.pop(f"{DOMAIN}_panel", None):
         from homeassistant.components import frontend
 

@@ -28,7 +28,8 @@
       "mode": {
         "default": "mdi:lightbulb-auto-outline",
         "state": {
-          "off": "mdi:power-off"
+          "off": "mdi:power-off",
+          "auto": "mdi:thermostat-auto"
         }
       }
     },
@@ -44,6 +45,14 @@
       },
       "reset_learning": {
         "default": "mdi:restore"
+      }
+    },
+    "switch": {
+      "pause_auto": {
+        "default": "mdi:pause-circle-outline",
+        "state": {
+          "on": "mdi:pause-circle"
+        }
       }
     }
   },
