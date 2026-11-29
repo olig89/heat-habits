@@ -181,12 +181,15 @@ async def test_add_change_and_remove_a_room(hass: HomeAssistant, house, hass_ws_
     assert defaults["result"]["temperature_sources"] == [house["kitchen_air"]]
     assert defaults["result"]["taken"] is False
 
-    room = {"climate": house["kitchen_climate"], "temperature_sources": [house["kitchen_air"]], "facade": "sw",
-            "glass": "high", "heating_type": "screed_underfloor", "room_type": "living", "neighbours": [house["hall"], kitchen],
+    room = {"climate": house["kitchen_climate"], "temperature_sources": [house["kitchen_air"]],
+            "windows": [["sw", "high"], ["se", "low"]], "heating_type": "screed_underfloor", "room_type": "living", "neighbours": [house["hall"], kitchen],
             "reference_sensor": "sensor.not_ticked"}
     bad = await _call(client, type="heat_habits/save_room", area_id=kitchen, new=True, room=room)
     assert bad["error"]["code"] == "reference_not_source"
     room["reference_sensor"] = None
+    bad = await _call(client, type="heat_habits/save_room", area_id=kitchen, new=True,
+                      room={**room, "windows": [["sw", "high"], ["sw", "low"]]})
+    assert bad["error"]["code"] == "invalid_windows"
     bad = await _call(client, type="heat_habits/save_room", area_id=house["hall"], new=True,
                       room={"climate": house["kitchen_climate"]})
     assert bad["error"]["code"] == "no_climate"
@@ -197,7 +200,8 @@ async def test_add_change_and_remove_a_room(hass: HomeAssistant, house, hass_ws_
     sub = next(s for s in entry.subentries.values() if s.unique_id == kitchen)
     assert sub.title == "Kitchen"
     cfg = RoomConfig.from_dict(sub.data)
-    assert (cfg.facade, cfg.glass.value, cfg.neighbours) == (225.0, "high", (house["hall"],))
+    assert [(d.value, g.value) for d, g in cfg.windows] == [("sw", "high"), ("se", "low")]
+    assert cfg.neighbours == (house["hall"],)
     assert "clamp_min" not in sub.data  # the same data as the room screens write
     assert kitchen in entry.runtime_data.rooms
     again = await _call(client, type="heat_habits/save_room", area_id=kitchen, new=True, room=room)

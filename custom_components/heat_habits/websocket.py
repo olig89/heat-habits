@@ -23,7 +23,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import async_call_later
 
 from .areas import area_name, climates_in_area, temperature_sensors
-from .config_flow import options_errors, room_from_input
+from .config_flow import options_errors, room_from_input, windows_from_data
 from .const import (
     CONF_CLAMP_MAX,
     CONF_CLAMP_MIN,
@@ -35,7 +35,6 @@ from .const import (
     DEFAULT_OPEN_METEO,
     DEFAULT_STEP,
     DOMAIN,
-    FACADES,
     HUB_KEYS,
     SIGNAL_CHANGED,
     SUBENTRY_ROOM,
@@ -136,7 +135,7 @@ def snapshot(hass: HomeAssistant) -> dict[str, Any]:
             "id": room_id,
             "name": sub.title,
             "area_name": area_name(hass, room_id),
-            "config": dict(sub.data),
+            "config": {**sub.data, "windows": windows_from_data(sub.data)},
             "mode": rt.mode(room_id) if rt else None,
             "state": _state(rt.states.get(room_id)) if rt and rt.learning(room_id) else None,
             "entities": _entity_ids(hass, entry, room_id),
@@ -351,8 +350,8 @@ ROOM_FIELDS = vol.Schema({
     vol.Optional("heating_state"): vol.Any(None, str),
     vol.Optional("occupancy"): vol.Any(None, str),
     vol.Optional("neighbours", default=list): [str],
-    vol.Optional("facade", default="none"): vol.In(["none", *FACADES]),
-    vol.Optional("glass", default="medium"): vol.In(["low", "medium", "high"]),
+    # One [direction, glass] per window wall (HH-23); checked like the room screens check theirs.
+    vol.Optional("windows", default=list): [vol.Any([str], dict)],
     vol.Optional("heating_type", default="radiators"): vol.In(
         ["screed_underfloor", "thin_underfloor", "radiators", "air"]),
     vol.Optional("room_type", default="living"): vol.In(["living", "bedroom", "bathroom"]),

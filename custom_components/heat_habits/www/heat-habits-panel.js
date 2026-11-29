@@ -7,7 +7,7 @@
 
 // Must match manifest.json and const.py VERSION (a test checks). Compared with the running
 // integration so a tab still holding old page code after an update says so.
-const PANEL_VERSION = "0.1.0";
+const PANEL_VERSION = "0.1.1";
 
 const MODE_LABEL = { off: "Off", suggest: "Suggest" };
 const MODE_HELP = {
@@ -29,9 +29,9 @@ const EFFECT_HELP = {
 };
 const SUN_LABEL = { open_meteo: "Open-Meteo", lux: "the light sensor", weather: "the weather's cloud cover", none: "nothing (no sun counted)" };
 const SOURCE_LABEL = { app: "in the app", wall: "at the thermostat", unknown: "from history", automation: "by an automation" };
-const FACADES = [["none", "No main windows / not known"], ["n", "North"], ["ne", "North-east"], ["e", "East"], ["se", "South-east"], ["s", "South"], ["sw", "South-west"], ["w", "West"], ["nw", "North-west"]];
-const FACADE_BEARING = { n: 0, ne: 45, e: 90, se: 135, s: 180, sw: 225, w: 270, nw: 315 };
+const DIRECTIONS = [["n", "North"], ["ne", "North-east"], ["e", "East"], ["se", "South-east"], ["s", "South"], ["sw", "South-west"], ["w", "West"], ["nw", "North-west"]];
 const GLASS = [["low", "Little"], ["medium", "Some"], ["high", "Lots (big windows, glass doors)"]];
+const GLASS_SHORT = { low: "a little glass", medium: "some glass", high: "lots of glass" };
 const HEATING_TYPE = [["screed_underfloor", "Underfloor in screed"], ["thin_underfloor", "Thin underfloor"], ["radiators", "Radiators"], ["air", "Warm air"]];
 const ROOM_TYPE = [["living", "Living space"], ["bedroom", "Bedroom"], ["bathroom", "Bathroom"]];
 const THERMOSTAT_SENSOR = [["air", "The air"], ["floor", "The floor (a floor probe)"]];
@@ -51,10 +51,11 @@ const ERRORS = {
   max_not_above_min: "The highest setpoint must be above the lowest.",
   step_too_large: "The step is larger than the range between the limits.",
   out_of_range: "Setpoints must be between 5 and 35 °C, and the step between 0.1 and 1 K.",
+  invalid_windows: "Each window wall needs a direction and an amount of glass, and each direction once.",
 };
 const ROOM_EMPTY = {
   climate: "", thermostat_sensor: "air", temperature_sources: [], reference_sensor: null, humidity: null, lux: null,
-  covers: [], floor_probe: null, heating_state: null, occupancy: null, neighbours: [], facade: "none", glass: "medium",
+  covers: [], floor_probe: null, heating_state: null, occupancy: null, neighbours: [], windows: [],
   heating_type: "radiators", room_type: "living",
 };
 
@@ -85,15 +86,11 @@ function when(iso) {
   const t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   return d.toDateString() === new Date().toDateString() ? t : `${d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })} ${t}`;
 }
-function facadeKey(bearing) {
-  if (bearing == null) return "none";
-  let best = "n";
-  let gap = 999;
-  for (const [k, b] of Object.entries(FACADE_BEARING)) {
-    const d = Math.abs(((b - bearing + 540) % 360) - 180);
-    if (d < gap) { gap = d; best = k; }
-  }
-  return best;
+// A room's window walls in words: "South (lots of glass), West (some glass)".
+function windowsText(rows) {
+  if (!rows?.length) return "no windows";
+  const name = Object.fromEntries(DIRECTIONS);
+  return rows.map((w) => `${name[w.direction] || w.direction} (${GLASS_SHORT[w.glass] || w.glass})`).join(", ");
 }
 
 // Which entities each picker offers: domains, and device classes (none = any).
@@ -398,7 +395,7 @@ class HeatHabitsPanel extends HTMLElement {
     return `
       <h2>Rooms</h2>
       <div class="card">
-        ${d.rooms.length ? `<table class="plain">${d.rooms.map((r) => `<tr><td><b>${esc(r.name)}</b><div class="meta">${esc(this._name(r.config.climate))} · ${(r.config.temperature_sources || []).length} more thermometer${(r.config.temperature_sources || []).length === 1 ? "" : "s"} · ${esc((HEATING_TYPE.find(([k]) => k === r.config.heating_type) || [, r.config.heating_type])[1])} · ${esc(MODE_LABEL[r.mode] || "")}</div></td>
+        ${d.rooms.length ? `<table class="plain">${d.rooms.map((r) => `<tr><td><b>${esc(r.name)}</b><div class="meta">${esc(this._name(r.config.climate))} · ${(r.config.temperature_sources || []).length} more thermometer${(r.config.temperature_sources || []).length === 1 ? "" : "s"} · ${esc(windowsText(r.config.windows))} · ${esc((HEATING_TYPE.find(([k]) => k === r.config.heating_type) || [, r.config.heating_type])[1])} · ${esc(MODE_LABEL[r.mode] || "")}</div></td>
           <td class="actions"><button class="btn tiny" data-action="edit-room" data-room="${esc(r.id)}">Change</button> <button class="btn tiny danger" data-action="remove-room" data-room="${esc(r.id)}">Remove</button></td></tr>`).join("")}</table>` : `<div class="meta">No rooms yet.</div>`}
         <div class="row">
           <label class="inline">Add the area <select data-action="pick-area"><option value="">Choose an area…</option>${free.map((a) => `<option value="${esc(a.area_id)}">${esc(a.name)}</option>`).join("")}</select></label>
@@ -513,9 +510,16 @@ class HeatHabitsPanel extends HTMLElement {
           <span class="help">Optional. Open-plan areas or halls whose warmth reaches this room.</span>
           <div class="roomticks">${areas.map((a) => `<label class="inline"><input type="checkbox" data-neighbour="${esc(a.area_id)}" ${r.neighbours.includes(a.area_id) ? "checked" : ""}> ${esc(a.name)}</label>`).join("") || `<span class="meta">No other areas.</span>`}</div>
         </fieldset>
+        <fieldset><legend>Windows</legend>
+          <span class="help">One row per wall with windows: the way it faces and how much glass it has. A corner room has two. Lots of glass feels colder on a frosty day; sun through it feels warm.</span>
+          ${r.windows.map((w, i) => `<div class="windowrow">
+            <select data-window="${i}" data-field="direction" aria-label="Faces">${options(DIRECTIONS, w.direction)}</select>
+            <select data-window="${i}" data-field="glass" aria-label="Glass">${options(GLASS, w.glass)}</select>
+            <button class="btn tiny danger" data-action="remove-window" data-index="${i}" aria-label="Remove this wall">Remove</button>
+          </div>`).join("") || `<div class="meta">No windows to speak of.</div>`}
+          ${r.windows.length < DIRECTIONS.length ? `<div class="row"><button class="btn tiny" data-action="add-window">Add a wall with windows</button></div>` : ""}
+        </fieldset>
         <div class="twocol">
-          ${sel("facade", FACADES, "Main windows face", "The direction the room's biggest windows look out to, for sun.")}
-          ${sel("glass", GLASS, "Amount of glass", "Lots of glass feels colder on a frosty day.")}
           ${sel("heating_type", HEATING_TYPE, "Heating", "A screed floor is slow, radiators are quick.")}
           ${sel("room_type", ROOM_TYPE, "Room type", "In a bathroom the floor counts more.")}
         </div>
@@ -537,8 +541,9 @@ class HeatHabitsPanel extends HTMLElement {
       const c = room.config;
       this._roomDraft = {
         new: false, area_id: areaId, name: room.name, search: {}, climates: [c.climate],
-        ...ROOM_EMPTY, ...JSON.parse(JSON.stringify(c)), facade: facadeKey(c.facade),
+        ...ROOM_EMPTY, ...JSON.parse(JSON.stringify(c)),
       };
+      this._roomDraft.windows = (c.windows || []).map((w) => ({ ...w }));
       this._render();
       return;
     }
@@ -561,6 +566,7 @@ class HeatHabitsPanel extends HTMLElement {
   _roomPayload(r) {
     const out = {};
     for (const key of Object.keys(ROOM_EMPTY)) out[key] = r[key] ?? ROOM_EMPTY[key];
+    out.windows = (r.windows || []).map((w) => [w.direction, w.glass]);
     return out;
   }
 
@@ -652,6 +658,18 @@ class HeatHabitsPanel extends HTMLElement {
         this._ws({ type: "heat_habits/remove_room", room_id: room }, `${name} removed.`);
         break;
       }
+      case "add-window": {
+        const r = this._roomDraft;
+        const used = new Set(r.windows.map((w) => w.direction));
+        const next = DIRECTIONS.map(([k]) => k).find((k) => !used.has(k)) || "s";
+        r.windows.push({ direction: next, glass: "medium" });
+        this._render();
+        break;
+      }
+      case "remove-window":
+        this._roomDraft.windows.splice(Number(t.dataset.index), 1);
+        this._render();
+        break;
       case "room-cancel":
         this._roomDraft = null;
         this._render();
@@ -684,6 +702,10 @@ class HeatHabitsPanel extends HTMLElement {
     }
     if (t.dataset.roomField && this._roomDraft) {
       this._roomDraft[t.dataset.roomField] = t.value;
+      return;
+    }
+    if (t.dataset.window !== undefined && this._roomDraft) {
+      this._roomDraft.windows[Number(t.dataset.window)][t.dataset.field] = t.value;
       return;
     }
     if (t.dataset.neighbour && this._roomDraft) {
@@ -772,6 +794,7 @@ const STYLES = `
   .option { font:inherit; text-align:left; background:none; border:none; border-bottom:1px solid var(--divider-color); padding:6px 4px; cursor:pointer; color: var(--primary-text-color); }
   .option:hover, .option:focus-visible { background: var(--secondary-background-color); }
   .option small { color: var(--secondary-text-color); }
+  .windowrow { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px; }
   .roomticks { display:flex; flex-wrap:wrap; gap:4px 12px; }
   .row { display:flex; gap:8px; align-items:center; margin-top:12px; flex-wrap:wrap; }
   .btn { font:inherit; font-size:14px; padding:8px 16px; border-radius:8px; border:1px solid var(--primary-color); background:none; color: var(--primary-color); cursor:pointer; display:inline-flex; align-items:center; gap:4px; }

@@ -2,7 +2,7 @@
 
 DOMAIN = "heat_habits"
 NAME = "Heat Habits"
-VERSION = "0.1.0"  # must match manifest.json and the panel's PANEL_VERSION (a test checks)
+VERSION = "0.1.1"  # must match manifest.json and the panel's PANEL_VERSION (a test checks)
 
 # The sidebar page (HH-22).
 PANEL_URL = "heat-habits"
