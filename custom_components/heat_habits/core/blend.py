@@ -23,7 +23,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 
 from .series import QUARTER, align, climate_series, heating_series, resample, value_at
-from .sun import sun_on_facade, sun_position
+from .sunlight import sunlight_at, weather_cloud_at
 from .types import (
     BlendResult,
     HubConfig,
@@ -88,30 +88,16 @@ def readings_at(t: datetime, room: RoomConfig, history: RoomHistory, *,
 
 
 def sun_at(t: datetime, room: RoomConfig, hub: HubConfig, history: RoomHistory) -> float:
-    """Sun on the room's façade at ``t``, cloud-scaled (0..1).
-
-    0 when the cloud cover isn't known at ``t`` (no weather entity, or one
-    without ``cloud_coverage``): a clear sky is never assumed, since many
-    places are mostly overcast for months. The engine uses this one value
-    for the blend (role 3) and the thermal rows (role 2); ``conditions_at``
-    applies the same rule for feels-like (role 1).
-    """
-    if room.facade is None:
-        return 0.0
-    cloud = cloud_at(t, hub, history)
-    if cloud is None:
-        return 0.0
-    elevation, azimuth = sun_position(t, hub.latitude, hub.longitude)
-    return sun_on_facade(elevation, azimuth, room.facade, cloud)
+    """Sun on the room's façade at ``t`` (0..1), from ``sunlight.sunlight_at``: the lux sensor,
+    else Open-Meteo, else the weather entity's cloud cover, else 0 (a clear sky is never
+    assumed). The engine uses this one value for the blend (role 3) and the thermal rows
+    (role 2); ``conditions_at`` uses the same for feels-like (role 1)."""
+    return sunlight_at(t, room, hub, history).value
 
 
 def cloud_at(t: datetime, hub: HubConfig, history: RoomHistory) -> float | None:
     """The weather entity's cloud cover at ``t`` as 0..1, or None."""
-    if not hub.weather:
-        return None
-    s = history.attributes.get(hub.weather, {}).get("cloud_coverage")
-    v = value_at(s, t) if s is not None else None
-    return None if v is None else min(max(v / 100.0, 0.0), 1.0)
+    return weather_cloud_at(t, hub, history)
 
 
 # --- learning --------------------------------------------------------------------------------

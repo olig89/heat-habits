@@ -40,7 +40,7 @@ owns end to end; lane A may refine them, keeping the shape.
 | Lane | Files |
 |---|---|
 | Foundation (done) | `core/types.py`, `core/series.py`, `core/snapshot.py`, `core/slots.py`, this file, `tests/fixtures/` |
-| A (HH-03, 04, 06, 07, 08, 09) | `core/sun.py`, `core/blend.py`, `core/conditions.py`, `core/comfort.py`, `core/lessons.py`, `core/preferences.py`, `core/suggest.py`, `core/engine.py`, `tools/replay.py`, the replay step in `.github/workflows/tests.yml` |
+| A (HH-03, 04, 06, 07, 08, 09, 18a) | `core/sun.py`, `core/sunlight.py`, `core/open_meteo.py`, `core/blend.py`, `core/conditions.py`, `core/comfort.py`, `core/lessons.py`, `core/preferences.py`, `core/suggest.py`, `core/engine.py`, `tools/replay.py`, the replay step in `.github/workflows/tests.yml` |
 | B (HH-05, 10) | `core/thermal.py`, `tools/export.py` |
 | C (HH-11 to 14) | everything in `custom_components/heat_habits/` outside `core/` (`config_flow.py`, `const.py`, `strings.json`, `translations/`, `manifest.json`, platforms, storage, recorder adapter, diagnostics, services) |
 
@@ -147,6 +147,38 @@ def sun_on_facade(elevation: float, azimuth: float, facade: float | None, cloud:
     """0..1. 0 when facade is None, elevation <= 0, or the sun is 90° or more off the façade's
     direction; reduced by cloud (0..1) when given."""
 ```
+
+### `core/sunlight.py` (HH-18a), lane A internal
+
+```python
+FULL_SUN_W = 800.0   # W/m² on a vertical façade = sun 1.0
+def facade_irradiance(elevation, azimuth, facade, dni, dhi, *, albedo=0.2) -> float   # W/m²: beam + sky diffuse + ground
+def weather_cloud_at(t, hub, history) -> float | None
+def sunlight_at(t, room, hub, history) -> Sunlight   # (value 0..1, source, cloud, elevation, azimuth)
+```
+
+Precedence per room, first with a value at `t`: `lux` (the room's lux sensor:
+1 000 lux → 0, 50 000 → 1), `open_meteo` (`history.sun`: plane-of-façade
+irradiance / `FULL_SUN_W`), `weather` (the clear-sky proxy × (1 − cloud)),
+`none` (0; a clear sky is never assumed). This one value feeds all three sun
+roles (blend, thermal rows, feels-like); `Conditions.sun_source` names it
+and the feels-like sun part says it, e.g. "(sunshine from Open-Meteo)".
+
+### `core/open_meteo.py` (HH-18a), cross-lane (lane C's HH-18b fetches with it)
+
+```python
+FORECAST_URL, ARCHIVE_URL, CREDIT = ..., ..., "Weather data by Open-Meteo.com (CC BY 4.0)"
+MAX_PAST_DAYS = 92
+def forecast_url(latitude, longitude, *, past_days=92, forecast_days=2) -> str
+def archive_url(latitude, longitude, start: date, end: date) -> str
+def url_for_period(latitude, longitude, start, end, *, today: date) -> str   # forecast if start within 92 days, else archive
+def parse(data: Mapping) -> SunInputs     # the JSON body as series
+def merge(*inputs: SunInputs | None) -> SunInputs | None   # later fetch wins where they overlap
+```
+
+Pure functions, no I/O: lat/lon rounded to 2 decimals; hourly
+`direct_normal_irradiance,diffuse_radiation,cloud_cover`;
+`timeformat=unixtime`, `timezone=GMT`.
 
 ### `core/blend.py` (HH-03)
 
@@ -400,3 +432,15 @@ format has one writer.
   and climate records kept so setpoint changes and their `source` survive
   exactly.
 - Entities read `RoomState`; storage keeps `RoomEngine.to_dict()`.
+- **Sunshine (HH-18b): what lane C puts in `RoomHistory`.** `RoomHistory.sun`
+  is a `SunInputs` (additive in `types.py`): hourly `dni`, `dhi` (W/m²) and
+  `cloud` (0..1) step series for the hub's location, the same object for
+  every room of the hub. Build it with `open_meteo.parse(body)` from a GET of
+  `open_meteo.forecast_url(hass.config.latitude, hass.config.longitude)`
+  (92 past days + 2 ahead) with HA's aiohttp session. Refresh it about hourly
+  and keep what was fetched (`open_meteo.merge(stored, new)`) so `nightly_refit`
+  sees sun for the whole history it gets (store it with the 15-min data, e.g.
+  `SunInputs.to_dict()`). `None` (fetch failed or the hub option is off) falls
+  back per room to the weather entity's cloud cover, then no sun. Show
+  `open_meteo.CREDIT` where its data appears (e.g. the feels-like sensor's
+  attributes). The hub option to turn it off belongs to HH-18b.

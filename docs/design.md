@@ -72,7 +72,7 @@ frosty day, a floor that is barely warm in mild weather, or sun on your back.
 | Input | Effect on feel | Practical source |
 |---|---|---|
 | Cold glazing | Inner glass surface ≈ t_in − U·0.13·(t_in − t_out). Triple glazing at −20 °C: ~4 K below air. In a glazed room ~0.4–0.8 K off what you feel | Outdoor temperature + one per-room setting: glass amount low/medium/high |
-| Sun on people | Direct sun can add several K | Sun position × façade direction × cover position × cloud (weather entity), or a lux sensor near the window |
+| Sun on people | Direct sun can add several K | Built in: hourly sunshine from [Open-Meteo](https://open-meteo.com) (direct and diffuse irradiance, cloud cover; free, no account, up to 92 past days) turned into sunshine on the façade × cover position. Overrides: a lux sensor near the window, else a weather entity's cloud cover. With none of them, sun is left out. Weather data by Open-Meteo.com (CC BY 4.0) |
 | Warm floor | Floor ≈ air + heat flux/10.8 W/m²K: +1 K in mild weather, +4–5 K at design cold | Learned from the room's heating duty; a floor probe if one exists |
 | Time of day, clothing, activity | Big, but different per person | Not modelled: the learned time slots absorb it (bedtime, mornings, evenings) |
 | Relative humidity | Small at 20–25 °C: ~0.1–0.15 K per 10 % RH | Room RH sensor if present; fixed coefficient. Dry air (< 30 %) is a note, not a temperature |
@@ -86,7 +86,9 @@ No calendar input. Everything the season does is better measured directly:
 - **Sun**: the sun's position is computed for every moment from the home's
   location and date (HA's `sun`, astral). That already holds day length, how
   high the sun gets, and which façades it reaches, so "November sun" and
-  "April sun" need nothing more. Cloud comes from the weather entity.
+  "April sun" need nothing more. How much of it gets through comes from
+  Open-Meteo's hourly irradiance by default (a lux sensor or a weather
+  entity's cloud cover override it).
 - **Cold**: cold glass and heat loss follow outdoor temperature, not the
   date. A mild January and a cold October are handled correctly.
 - **People adapt**: preferences drift a little with the weather (warmer
@@ -173,7 +175,11 @@ temperatures.
 ## 5. Shape
 
 **Config flow.** Hub entry: outdoor temperature, weather entity (optional),
-price advice sensor (optional). Presence is HA's own: `zone.home`. Rooms as
+price advice sensor (optional). **Sunshine from Open-Meteo** is the default
+sun source (hub option to turn it off: it sends the home's location rounded
+to 2 decimals, about 1 km); per room a lux sensor near the window, then the
+weather entity's cloud cover, override or stand in for it. Credit wherever
+its data shows: "Weather data by Open-Meteo.com (CC BY 4.0)". Presence is HA's own: `zone.home`. Rooms as
 config subentries: HA area; real `climate`; temperature sensors (pre-ticked
 from the area); optional humidity, lux, covers, floor probe, heating-state
 entity, open-plan neighbours; façade direction; glass amount; heating type
