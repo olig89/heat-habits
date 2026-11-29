@@ -39,6 +39,19 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up the hub entry."""
+    from homeassistant.helpers.start import async_at_started
+
+    from .runtime import HeatHabitsRuntime
+
+    runtime = HeatHabitsRuntime(hass, entry)
+    await runtime.async_load()  # a removed room's data (and history nothing uses any more) goes here
+    entry.runtime_data = runtime
+
+    async def _start(_hass: HomeAssistant) -> None:
+        entry.async_create_background_task(hass, runtime.async_bootstrap(), "heat_habits bootstrap")
+
+    entry.async_on_unload(async_at_started(hass, _start))
+
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
     return True
@@ -52,3 +65,10 @@ async def _async_entry_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload the hub entry."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """The hub was deleted: delete everything it learnt."""
+    from .storage import HabitsStore
+
+    await HabitsStore(hass, entry.entry_id).async_remove()
