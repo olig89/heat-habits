@@ -88,11 +88,21 @@ def readings_at(t: datetime, room: RoomConfig, history: RoomHistory, *,
 
 
 def sun_at(t: datetime, room: RoomConfig, hub: HubConfig, history: RoomHistory) -> float:
-    """Sun on the room's façade at ``t``, cloud-scaled (0..1)."""
+    """Sun on the room's façade at ``t``, cloud-scaled (0..1).
+
+    0 when the cloud cover isn't known at ``t`` (no weather entity, or one
+    without ``cloud_coverage``): a clear sky is never assumed, since many
+    places are mostly overcast for months. The engine uses this one value
+    for the blend (role 3) and the thermal rows (role 2); ``conditions_at``
+    applies the same rule for feels-like (role 1).
+    """
     if room.facade is None:
         return 0.0
+    cloud = cloud_at(t, hub, history)
+    if cloud is None:
+        return 0.0
     elevation, azimuth = sun_position(t, hub.latitude, hub.longitude)
-    return sun_on_facade(elevation, azimuth, room.facade, cloud_at(t, hub, history))
+    return sun_on_facade(elevation, azimuth, room.facade, cloud)
 
 
 def cloud_at(t: datetime, hub: HubConfig, history: RoomHistory) -> float | None:

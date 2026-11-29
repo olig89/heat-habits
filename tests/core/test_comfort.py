@@ -129,3 +129,34 @@ def test_a_setpoint_step_does_not_move_feels_like_within_the_hour():
     after = feels_like(conditions_at(step + timedelta(hours=1), room=r, hub=HUB, history=h, t_room=21.0), r)
     assert abs(part(after, "floor") - part(before, "floor")) < 0.05
     assert abs(after.value - before.value) < 0.1
+
+
+def test_sun_needs_cloud_data():
+    # HH-16: with no weather entity, a clear sky is not assumed: no sun on people, a note instead.
+    from custom_components.heat_habits.core.suggest import suggest
+    from custom_components.heat_habits.core.types import BlendResult
+
+    r = room(glass=GlassAmount.MEDIUM)
+    noon = START + timedelta(days=2, hours=12)
+    no_weather = replace(HUB, weather=None)
+    clear, overcast = history(cloud=lambda t: 0.0), history(cloud=lambda t: 1.0)
+
+    c = conditions_at(noon, room=r, hub=no_weather, history=clear, t_room=21.0)
+    assert c.cloud is None and c.sun_elevation > 10 and c.sun_on_facade == 0.0
+    f = feels_like(c, r)
+    assert part(f, "sun") is None
+    note = next(p for p in f.parts if p.code == "sun_ignored")
+    assert note.delta is None and "no weather entity" in note.text
+    s = suggest(now=noon, room=r, slot=__import__("custom_components.heat_habits.core.slots", fromlist=["x"])
+                .slot_of(noon, "Europe/Berlin"), preferred_feels_like=21.0, confidence=0.0, lesson_count=0,
+                feels_like=f, blend=BlendResult(t_room=21.0), conditions=c, tz="Europe/Berlin")
+    assert "sun" not in s.explanation and all(x.code not in ("sun", "sun_ignored") for x in s.reasons)
+    night = conditions_at(START + timedelta(days=2, hours=22), room=r, hub=no_weather, history=clear, t_room=21.0)
+    assert not any(p.code == "sun_ignored" for p in feels_like(night, r).parts)
+
+    c = conditions_at(noon, room=r, hub=HUB, history=overcast, t_room=21.0)
+    assert c.cloud == 1.0 and c.sun_on_facade == 0.0
+    assert {p.code for p in feels_like(c, r).parts}.isdisjoint({"sun", "sun_ignored"})
+
+    c = conditions_at(noon, room=r, hub=HUB, history=clear, t_room=21.0)
+    assert c.sun_on_facade > 0.5 and part(feels_like(c, r), "sun") > 0.3

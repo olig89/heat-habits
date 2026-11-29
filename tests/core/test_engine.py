@@ -172,3 +172,16 @@ def test_skip_changes_and_reset(snap, hist):
     assert eng.fit == fit and eng.biases == biases
     s = eng.hourly_step(local(snap, 7, 0) - timedelta(minutes=1), hist)
     assert eng.lessons == () and s.suggestion.reasons[0].code == "default"  # seen changes stay seen
+
+
+def test_thermal_rows_have_no_sun_without_cloud_data():
+    # HH-16: the thermal input (role 2) follows the same rule.
+    from custom_components.heat_habits.core.engine import _View
+
+    from .synth import HUB, START, history, room
+    h, r = history(days=2), room()
+    t0, t1 = START + timedelta(days=1, hours=8), START + timedelta(days=1, hours=16)
+    with_cloud = RoomEngine(r, HUB)._rows(_View(r, h), t0, t1)
+    without = RoomEngine(r, replace(HUB, weather=None))._rows(_View(r, h), t0, t1)
+    assert max(x.sun for x in with_cloud) > 0.5
+    assert all(x.sun == 0.0 for x in without)
