@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import slugify
 
 from .const import DOMAIN, NAME, SUBENTRY_ROOM
 from .core.open_meteo import CREDIT
@@ -20,15 +24,43 @@ def room_unique_id(entry_id: str, room_id: str, key: str) -> str:
     return f"{entry_id}_{room_id}_{key}"
 
 
+def device_name(room: RoomConfig) -> str:
+    """"Bathroom Heat Habits": entity ids come out as ``sensor.bathroom_heat_habits_temperature``,
+    clear of the room's own sensors (often ``sensor.bathroom_temperature``)."""
+    return f"{room.name} {NAME}"
+
+
 def room_device(entry_id: str, room: RoomConfig) -> DeviceInfo:
-    """No ``suggested_area``: Home Assistant would put the area in front of every entity id, and
-    with the room named after its area that reads ``sensor.bathroom_bathroom_temperature``."""
+    """No ``suggested_area``: Home Assistant would put the area in front of every entity id
+    (``sensor.bathroom_bathroom_heat_habits_temperature``)."""
     return DeviceInfo(
         identifiers={(DOMAIN, f"{entry_id}_{room.room_id}")},
-        name=room.name,
+        name=device_name(room),
         manufacturer=NAME,
         model="Room",
     )
+
+
+@callback
+def async_migrate_entity_ids(hass: HomeAssistant, entry: ConfigEntry, rooms: Iterable[RoomConfig]) -> None:
+    """v0.1.0 named the room device after the area, so its entities were ``sensor.<area>_<key>``,
+    or ``sensor.<area>_<key>_2`` when the room's own thermometer had the id. Move those to
+    ``sensor.<area>_heat_habits_<key>``. Unique ids stay; an id the user chose is left alone,
+    as is one whose new id is taken."""
+    reg = er.async_get(hass)
+    for room in rooms:
+        old = slugify(room.name)
+        new = slugify(device_name(room))
+        prefix = room_unique_id(entry.entry_id, room.room_id, "")
+        for item in er.async_entries_for_config_entry(reg, entry.entry_id):
+            if not item.unique_id.startswith(prefix):
+                continue
+            key = item.unique_id[len(prefix):]
+            if not re.fullmatch(rf"{re.escape(item.domain)}\.{re.escape(old)}_{re.escape(key)}(_\d+)?", item.entity_id):
+                continue
+            target = f"{item.domain}.{new}_{key}"
+            if target != item.entity_id and reg.async_get(target) is None and hass.states.get(target) is None:
+                reg.async_update_entity(item.entity_id, new_entity_id=target)
 
 
 def add_room_entities(entry: ConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback,

@@ -25,7 +25,7 @@ from custom_components.heat_habits.storage import storage_key
 from .conftest import OPEN_METEO_REPLY, OPEN_METEO_URL
 
 T0 = datetime(2026, 11, 23, 12, 0, tzinfo=dt_util.UTC)  # inside the recorded reply (14-29 Nov 2026)
-FEELS = "sensor.study_feels_like"
+FEELS = "sensor.study_heat_habits_feels_like"
 
 
 def _entry(open_meteo: bool | None = None) -> MockConfigEntry:
@@ -78,7 +78,7 @@ async def test_bootstrap_fetches_92_days_for_the_rooms(
     assert sun is not None and sun.dni.points
     assert runtime.states["study"].conditions.sun_source == "open_meteo"
     assert hass.states.get(FEELS).attributes["attribution"] == CREDIT
-    assert "attribution" not in hass.states.get("select.study_mode").attributes
+    assert "attribution" not in hass.states.get("select.study_heat_habits_mode").attributes
 
     saved = hass_storage[storage_key(runtime.entry.entry_id)]["data"]["sun"]
     assert saved["inputs"]["dni"]["points"] and saved["fetched_at"] == T0.isoformat()
