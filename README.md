@@ -86,3 +86,7 @@ The design and the comfort model are in [docs/design.md](docs/design.md); the bu
 - Tests: `pip install -r requirements_core.txt` and `pytest tests/core` (no Home Assistant needed); `pip install -r requirements_test.txt` and `pytest tests/integration` for the Home Assistant layer.
 - `tools/replay.py` runs Heat Habits over a saved history snapshot and writes what it would have suggested, hour by hour; `tools/export.py` saves such a snapshot from a Home Assistant.
 - CI runs on pull requests once they are marked ready (drafts and pushes to `main` run nothing). Docs-only pull requests run no checks at all.
+
+## More integrations
+
+Part of a small family of Home Assistant integrations, built the same way and made to work together: see them all at [olivergill.com/home-assistant](https://olivergill.com/home-assistant/).
