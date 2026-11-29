@@ -46,6 +46,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
             "recent_lessons": [x.to_dict() for x in engine.lessons[-RECENT_LESSONS:]] if engine else [],
             "reports": [r.to_dict() for r in engine.reports] if engine else [],
             "state": state.to_dict() if state else None,
+            "decision": d.to_dict() if (d := runtime.decisions.get(room_id)) is not None else None,
         }
     return async_redact_data({
         "entry": {
@@ -57,6 +58,12 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
         "hub": runtime.hub.to_dict(),
         "bootstrap": runtime.bootstrap,
         "sunshine": _sunshine(runtime),
+        "weather_forecast": {
+            "entity": runtime.weather.entity_id, "supported": runtime.weather.supported,
+            "fetched_at": runtime.weather.fetched_at.isoformat() if runtime.weather.fetched_at else None,
+            "error": runtime.weather.error,
+            "hours": len(runtime.weather.t_out.points) if runtime.weather.t_out else 0,
+        },
         "history": {
             "saved_through": store.saved_through.isoformat() if store.saved_through else None,
             "quarters": {k: {"start": q.start.isoformat(), "count": len(q.values)}

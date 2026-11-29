@@ -15,6 +15,7 @@ Credit, shown on the sensors whose values use it: ``open_meteo.CREDIT``.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import math
 from datetime import datetime, timedelta
@@ -26,7 +27,6 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .core import open_meteo
-from .core.series import make_series
 from .core.types import Series, SunInputs
 
 _LOGGER = logging.getLogger(__name__)
@@ -37,16 +37,19 @@ TIMEOUT = 30                      # seconds
 
 
 def trim(inputs: SunInputs, before: datetime) -> SunInputs:
-    """Drop what lies before ``before``, keeping the value in force then."""
+    """Drop what lies before ``before``, keeping the value in force then. Every series is kept,
+    the outdoor forecast ``t_out`` (HH-31) too, and points are kept as they are (``t_out`` is
+    interpolated between its points, so repeated values matter)."""
 
     def cut(s: Series) -> Series:
         pts = list(s.points)
         i = 0
         while i + 1 < len(pts) and pts[i + 1][0] <= before:
             i += 1
-        return make_series(pts[i:], s.end) if pts else s
+        return Series(points=tuple(pts[i:]), end=s.end) if pts else s
 
-    return SunInputs(dni=cut(inputs.dni), dhi=cut(inputs.dhi), cloud=cut(inputs.cloud), source=inputs.source)
+    return dataclasses.replace(inputs, dni=cut(inputs.dni), dhi=cut(inputs.dhi), cloud=cut(inputs.cloud),
+                               t_out=cut(inputs.t_out))
 
 
 class Sunshine:
