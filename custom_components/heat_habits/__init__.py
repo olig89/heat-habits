@@ -40,6 +40,21 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     return True
 
 
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """1.1 -> 1.2: a room's single facade + glass becomes its first window wall (HH-23b)."""
+    if entry.version > 1:
+        return False  # a newer Heat Habits made this entry
+    if entry.minor_version < 2:
+        from .config_flow import migrate_room_windows
+        from .const import SUBENTRY_ROOM
+
+        for sub in list(entry.subentries.values()):
+            if sub.subentry_type == SUBENTRY_ROOM and (data := migrate_room_windows(sub.data)) is not None:
+                hass.config_entries.async_update_subentry(entry, sub, data=data)
+        hass.config_entries.async_update_entry(entry, minor_version=2)
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up the hub entry."""
     from homeassistant.helpers.start import async_at_started

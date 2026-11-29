@@ -96,10 +96,9 @@
             "heating_state": "Heating on/off or valve",
             "occupancy": "Occupancy",
             "neighbours": "Shares air with",
-            "facade": "Main windows face",
-            "glass": "Amount of glass",
             "heating_type": "Heating",
-            "room_type": "Room type"
+            "room_type": "Room type",
+            "windows": "Windows"
           },
           "data_description": {
             "climate": "The room's real thermostat. Heat Habits only reads it.",
@@ -113,10 +112,9 @@
             "heating_state": "Optional. Valve, actuator or relay for this room. Empty: the thermostat's own heating/idle state.",
             "occupancy": "Optional. Which hours count when you say a stretch felt too cold.",
             "neighbours": "Optional. Open-plan areas or halls whose warmth reaches this room.",
-            "facade": "The direction the room's biggest windows look out to, for sun.",
-            "glass": "Lots of glass feels colder on a frosty day.",
             "heating_type": "How the room is heated: a screed floor is slow, radiators are quick.",
-            "room_type": "In a bathroom the floor counts more."
+            "room_type": "In a bathroom the floor counts more.",
+            "windows": "One row per wall with windows: the way it faces and how much glass it has. A corner room has two. Lots of glass feels colder on a frosty day; sun through it feels warm. Empty: no windows to speak of."
           }
         },
         "reconfigure": {
@@ -134,10 +132,9 @@
             "heating_state": "Heating on/off or valve",
             "occupancy": "Occupancy",
             "neighbours": "Shares air with",
-            "facade": "Main windows face",
-            "glass": "Amount of glass",
             "heating_type": "Heating",
-            "room_type": "Room type"
+            "room_type": "Room type",
+            "windows": "Windows"
           },
           "data_description": {
             "climate": "The room's real thermostat. Heat Habits only reads it.",
@@ -151,10 +148,9 @@
             "heating_state": "Optional. Valve, actuator or relay for this room. Empty: the thermostat's own heating/idle state.",
             "occupancy": "Optional. Which hours count when you say a stretch felt too cold.",
             "neighbours": "Optional. Open-plan areas or halls whose warmth reaches this room.",
-            "facade": "The direction the room's biggest windows look out to, for sun.",
-            "glass": "Lots of glass feels colder on a frosty day.",
             "heating_type": "How the room is heated: a screed floor is slow, radiators are quick.",
-            "room_type": "In a bathroom the floor counts more."
+            "room_type": "In a bathroom the floor counts more.",
+            "windows": "One row per wall with windows: the way it faces and how much glass it has. A corner room has two. Lots of glass feels colder on a frosty day; sun through it feels warm. Empty: no windows to speak of."
           }
         }
       },
@@ -162,7 +158,8 @@
         "already_configured": "This area is already a room.",
         "no_climate": "This area has no thermostat (climate entity). Add the thermostat to the area first.",
         "no_temperature": "The room needs a temperature: tick a sensor, or use a thermostat that measures the air.",
-        "reference_not_source": "The reference sensor must be one of the ticked temperature sensors."
+        "reference_not_source": "The reference sensor must be one of the ticked temperature sensors.",
+        "invalid_windows": "Each window wall needs a direction and an amount of glass, and each direction once."
       },
       "abort": {
         "reconfigure_successful": "Saved."
@@ -216,6 +213,18 @@
         "too_cold": "Too cold",
         "just_right": "Just right",
         "too_warm": "Too warm"
+      }
+    },
+    "direction": {
+      "options": {
+        "n": "North",
+        "ne": "North-east",
+        "e": "East",
+        "se": "South-east",
+        "s": "South",
+        "sw": "South-west",
+        "w": "West",
+        "nw": "North-west"
       }
     }
   },

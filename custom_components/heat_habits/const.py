@@ -43,6 +43,7 @@ CONF_OCCUPANCY = "occupancy"
 CONF_NEIGHBOURS = "neighbours"
 CONF_FACADE = "facade"
 CONF_GLASS = "glass"
+CONF_WINDOWS = "windows"  # [[direction, glass], ...] per window wall (HH-23)
 CONF_HEATING_TYPE = "heating_type"
 CONF_ROOM_TYPE = "room_type"
 
