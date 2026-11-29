@@ -11,6 +11,11 @@ Precedence per room, first that has a value at ``t``:
    (``sun.sun_on_facade``).
 4. ``none``: no sun (a clear sky is never assumed; HH-16).
 
+A room has one or more **window walls** (``window_walls``: ``RoomConfig.windows``,
+else the legacy ``facade``/``glass``). Open-Meteo and the weather proxy give each
+wall its own value (``Sunlight.walls``); the room's value is their sum, capped
+at 1. A lux sensor gives one value for the room.
+
 The value is 0..1, 1 = ``FULL_SUN_W`` on the façade (about the strongest
 clear-sky sun on a vertical wall). One value feeds all three sun roles: the
 blend (3, sensor bias), the thermal rows (2, sun heating the room) and
@@ -25,7 +30,7 @@ from datetime import datetime
 
 from .series import value_at
 from .sun import sun_on_facade, sun_position
-from .types import HubConfig, RoomConfig, RoomHistory
+from .types import GlassAmount, HubConfig, RoomConfig, RoomHistory
 
 FULL_SUN_W = 800.0        # W/m² on a vertical façade that counts as full sun
 ALBEDO = 0.2              # ground reflectance (grass, paving); snow would be ~0.6
@@ -35,15 +40,30 @@ SOURCES = ("lux", "open_meteo", "weather", "none")
 SOURCE_TEXT = {"lux": "the lux sensor", "open_meteo": "sunshine from Open-Meteo",
                "weather": "the weather entity's cloud cover"}
 _RAD = math.pi / 180.0
+_POINTS = ("north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west")
+
+
+def compass_name(bearing: float) -> str:
+    """The nearest of the eight compass points, in words: 200 -> "south"."""
+    return _POINTS[round((bearing % 360.0) / 45.0) % 8]
+
+
+def window_walls(room: RoomConfig) -> tuple[tuple[float | None, GlassAmount], ...]:
+    """(bearing, glass) per window wall: ``room.windows``, else the legacy single
+    ``(facade, glass)`` (bearing None when the façade isn't known: its glass still loses heat)."""
+    if room.windows:
+        return tuple((d.bearing, g) for d, g in room.windows)
+    return ((room.facade, room.glass),)
 
 
 @dataclass(frozen=True, slots=True)
 class Sunlight:
-    value: float          # 0..1 on the façade (0 without a façade, except from lux)
+    value: float          # 0..1 on the room's window walls together (0 without a façade, except from lux)
     source: str           # one of SOURCES
     cloud: float | None   # 0..1 when known (Open-Meteo or the weather entity)
     elevation: float
     azimuth: float
+    walls: tuple[float, ...] = ()  # per window wall (window_walls order); () from lux or none
 
 
 def facade_irradiance(elevation: float, azimuth: float, facade: float, dni: float, dhi: float,
@@ -78,13 +98,14 @@ def sunlight_at(t: datetime, room: RoomConfig, hub: HubConfig, history: RoomHist
     if lux is not None:
         value = min(max((lux - LUX_DARK) / (LUX_FULL - LUX_DARK), 0.0), 1.0)
         return Sunlight(value, "lux", cloud, elevation, azimuth)
+    bearings = [b for b, _ in window_walls(room)]
     if om is not None:
         dni, dhi = value_at(om.dni, t), value_at(om.dhi, t)
         if dni is not None and dhi is not None:
-            value = 0.0 if room.facade is None else min(
-                facade_irradiance(elevation, azimuth, room.facade, dni, dhi) / FULL_SUN_W, 1.0)
-            return Sunlight(value, "open_meteo", cloud, elevation, azimuth)
+            walls = tuple(0.0 if b is None else min(facade_irradiance(elevation, azimuth, b, dni, dhi) / FULL_SUN_W,
+                                                    1.0) for b in bearings)
+            return Sunlight(min(sum(walls), 1.0), "open_meteo", cloud, elevation, azimuth, walls)
     if w_cloud is not None:
-        return Sunlight(sun_on_facade(elevation, azimuth, room.facade, w_cloud), "weather", cloud,
-                        elevation, azimuth)
+        walls = tuple(sun_on_facade(elevation, azimuth, b, w_cloud) for b in bearings)
+        return Sunlight(min(sum(walls), 1.0), "weather", cloud, elevation, azimuth, walls)
     return Sunlight(0.0, "none", cloud, elevation, azimuth)

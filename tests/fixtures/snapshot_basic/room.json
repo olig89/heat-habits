@@ -35,6 +35,7 @@
       ],
       "facade": 180.0,
       "glass": "high",
+      "windows": [],
       "heating_type": "screed_underfloor",
       "room_type": "living",
       "clamp_min": 16.0,

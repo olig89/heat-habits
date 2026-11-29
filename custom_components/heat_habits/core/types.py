@@ -151,6 +151,23 @@ class RoomType(StrEnum):
     BATHROOM = "bathroom"  # the floor counts more in feels-like
 
 
+class Compass(StrEnum):
+    """The direction a window wall faces (HH-23). ``bearing`` in degrees from north."""
+
+    N = "n"
+    NE = "ne"
+    E = "e"
+    SE = "se"
+    S = "s"
+    SW = "sw"
+    W = "w"
+    NW = "nw"
+
+    @property
+    def bearing(self) -> float:
+        return 45.0 * ("n", "ne", "e", "se", "s", "sw", "w", "nw").index(self.value)
+
+
 class GlassAmount(StrEnum):
     LOW = "low"
     MEDIUM = "medium"
@@ -301,6 +318,9 @@ class RoomConfig(_Serial):
     neighbours: tuple[str, ...] = ()           # area ids (or room ids) this room shares air with
     facade: float | None = None                # bearing the main glazing faces: 0 N, 90 E, 180 S, 270 W
     glass: GlassAmount = GlassAmount.MEDIUM
+    # Window walls (HH-23), e.g. ((Compass.S, GlassAmount.HIGH), (Compass.W, GlassAmount.LOW)) for a corner
+    # room. Empty: the single legacy wall (facade, glass).
+    windows: tuple[tuple[Compass, GlassAmount], ...] = ()
     heating_type: HeatingType = HeatingType.RADIATORS
     room_type: RoomType = RoomType.LIVING
     clamp_min: float = 16.0                    # effective limits (hub options, copied in by the HA layer)
@@ -352,6 +372,7 @@ class Conditions(_Serial):
     neighbour_temp: float | None = None  # mean of the neighbours' temperatures
     occupied: bool | None = None
     sun_source: str | None = None        # what sun_on_facade came from: lux, open_meteo, weather, none (HH-18)
+    sun_walls: tuple[float, ...] = ()    # sun on each window wall, in sunlight.window_walls order (HH-23)
 
 
 @_frozen

@@ -22,12 +22,13 @@ humidity term``. MRT is estimated from fixed physics priors (design §2):
 
 from __future__ import annotations
 
-from .sunlight import SOURCE_TEXT
+from .sunlight import SOURCE_TEXT, compass_name, window_walls
 from .types import Conditions, FeelsLike, GlassAmount, HeatingType, Reason, RoomConfig, RoomType
 
 RADIANT_CLAMP = 1.5           # K, the radiant part of the correction
 GLASS_K = 0.1                 # K glass surface below air per K indoor-outdoor difference
 GLASS_VIEW = {GlassAmount.LOW: 0.10, GlassAmount.MEDIUM: 0.20, GlassAmount.HIGH: 0.35}
+GLASS_VIEW_MAX = 0.5          # a room never sees more than half its surroundings as glass, however many walls
 FLOOR_FULL = {                # K floor surface above air at duty 1 (design: +1 mild, +4-5 at design cold)
     HeatingType.SCREED_UNDERFLOOR: 6.0,
     HeatingType.THIN_UNDERFLOOR: 6.0,
@@ -39,6 +40,7 @@ RADIATOR_FULL = 40.0          # K radiator surface above air at duty 1
 RADIATOR_VIEW = 0.03
 SUN_MRT_FULL = 3.0            # K of MRT at full sun on the façade, covers open, lots of glass
 SUN_GLASS = {GlassAmount.LOW: 0.4, GlassAmount.MEDIUM: 0.7, GlassAmount.HIGH: 1.0}
+SUN_GLASS_MAX = 1.0           # the sun term's combined walls × glass, capped (full sun through lots of glass)
 HUMIDITY_REF = 40.0           # %RH with no humidity term
 HUMIDITY_K = 0.012            # K per %RH (design: 0.1-0.15 K per 10 %)
 HUMIDITY_CLAMP = 0.4
@@ -61,8 +63,10 @@ def feels_like(conditions: Conditions, room: RoomConfig) -> FeelsLike | None:
         return None
     parts: list[tuple[str, str, float]] = []  # (code, text, MRT delta)
 
-    if conditions.t_out is not None:
-        glass = -GLASS_VIEW[room.glass] * GLASS_K * (t - conditions.t_out)
+    walls = window_walls(room)
+    if conditions.t_out is not None:  # summed over the window walls, bounded
+        view_glass = min(sum(GLASS_VIEW[g] for _, g in walls), GLASS_VIEW_MAX)
+        glass = -view_glass * GLASS_K * (t - conditions.t_out)
         parts.append(("glass", "the windows feel {}", glass))
 
     view = FLOOR_VIEW[RoomType.LIVING]
@@ -85,11 +89,21 @@ def feels_like(conditions: Conditions, room: RoomConfig) -> FeelsLike | None:
 
     # Role 1: sun on people through the glass.
     cover = 1.0 if conditions.cover_open is None else conditions.cover_open
-    sun = SUN_MRT_FULL * conditions.sun_on_facade * cover * SUN_GLASS[room.glass]
+    if len(conditions.sun_walls) == len(walls):  # each wall's sun × its glass
+        per = [s * SUN_GLASS[g] for s, (_, g) in zip(conditions.sun_walls, walls, strict=True)]
+    else:  # one value for the room (a lux sensor): through its most glazed wall
+        per = [conditions.sun_on_facade * max(SUN_GLASS[g] for _, g in walls)]
+    through = min(sum(per), SUN_GLASS_MAX)
+    sun = SUN_MRT_FULL * through * cover
     if sun > 0:
         where = SOURCE_TEXT.get(conditions.sun_source or "")
-        parts.append(("sun", "sun through the windows feels {}" + (f" ({where})" if where else ""), sun))
-    sun_unknown = room.facade is not None and conditions.sun_source == "none" and conditions.sun_elevation > 0
+        sides = [compass_name(b) for (b, _), p in zip(walls, per, strict=False)
+                 if b is not None and p >= 0.2 * sum(per)] if len(per) == len(walls) else []
+        side = " and ".join(dict.fromkeys(sides))
+        text = f"sun through the {side + ' ' if side else ''}windows feels {{}}" + (f" ({where})" if where else "")
+        parts.append(("sun", text, sun))
+    sun_unknown = (any(b is not None for b, _ in walls) and conditions.sun_source == "none"
+                   and conditions.sun_elevation > 0)
 
     mrt_delta = sum(d for _, _, d in parts)
     radiant = 0.5 * mrt_delta
