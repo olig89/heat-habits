@@ -3,11 +3,211 @@
     "step": {
       "user": {
         "title": "Heat Habits",
-        "description": "Learns each room's preferred temperature and suggests setpoints. It writes nothing to your thermostats."
+        "description": "Learns each room's preferred temperature and suggests setpoints. It writes nothing to your thermostats. Add rooms after this step.",
+        "data": {
+          "outdoor": "Outdoor temperature",
+          "weather": "Weather",
+          "flow_temperature": "Heating flow temperature",
+          "price_advice": "Price advice (Watt Window)"
+        },
+        "data_description": {
+          "outdoor": "A sensor outside, out of the sun. Cold glass and heat loss follow it.",
+          "weather": "Optional. Its cloud cover tells how much sun reaches the windows.",
+          "flow_temperature": "Optional. The water temperature going to the floor or radiators: a warmer flow heats faster.",
+          "price_advice": "Optional. Not used yet; from v0.3 cheap hours can store heat."
+        }
+      },
+      "reconfigure": {
+        "title": "Heat Habits",
+        "description": "The sensors every room shares.",
+        "data": {
+          "outdoor": "Outdoor temperature",
+          "weather": "Weather",
+          "flow_temperature": "Heating flow temperature",
+          "price_advice": "Price advice (Watt Window)"
+        },
+        "data_description": {
+          "outdoor": "A sensor outside, out of the sun. Cold glass and heat loss follow it.",
+          "weather": "Optional. Its cloud cover tells how much sun reaches the windows.",
+          "flow_temperature": "Optional. The water temperature going to the floor or radiators: a warmer flow heats faster.",
+          "price_advice": "Optional. Not used yet; from v0.3 cheap hours can store heat."
+        }
       }
     },
+    "error": {
+      "same_as_outdoor": "The flow temperature can't be the outdoor sensor."
+    },
     "abort": {
-      "single_instance_allowed": "Heat Habits is already set up. Add rooms to the existing entry."
+      "single_instance_allowed": "Heat Habits is already set up. Add rooms to the existing entry.",
+      "reconfigure_successful": "Saved."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Limits",
+        "description": "Suggestions stay within these, for every room.",
+        "data": {
+          "clamp_min": "Lowest setpoint",
+          "clamp_max": "Highest setpoint",
+          "step": "Step"
+        },
+        "data_description": {
+          "clamp_min": "Never suggest below this.",
+          "clamp_max": "Never suggest above this.",
+          "step": "Suggestions are rounded to this, like the thermostat's own buttons."
+        }
+      }
+    },
+    "error": {
+      "max_not_above_min": "The highest setpoint must be above the lowest.",
+      "step_too_large": "The step is larger than the range between the limits."
+    }
+  },
+  "config_subentries": {
+    "room": {
+      "entry_type": "Room",
+      "initiate_flow": {
+        "user": "Add room",
+        "reconfigure": "Edit room"
+      },
+      "step": {
+        "user": {
+          "title": "Add a room",
+          "description": "Pick the room's area. Its thermostat and sensors are found from there.",
+          "data": {
+            "area": "Area"
+          }
+        },
+        "room": {
+          "title": "{area}",
+          "description": "What the room has. Only the thermostat and one temperature are needed; the rest sharpens the result.",
+          "data": {
+            "climate": "Thermostat",
+            "thermostat_sensor": "Thermostat measures",
+            "temperature_sources": "Temperature sensors",
+            "reference_sensor": "Reference sensor",
+            "humidity": "Humidity",
+            "lux": "Light level",
+            "covers": "Blinds and curtains",
+            "floor_probe": "Floor temperature",
+            "heating_state": "Heating on/off or valve",
+            "occupancy": "Occupancy",
+            "neighbours": "Shares air with",
+            "facade": "Main windows face",
+            "glass": "Amount of glass",
+            "heating_type": "Heating",
+            "room_type": "Room type"
+          },
+          "data_description": {
+            "climate": "The room's real thermostat. Heat Habits only reads it.",
+            "thermostat_sensor": "Floor: the thermostat regulates on a floor probe, so its reading is not the air.",
+            "temperature_sources": "Every thermometer in the room counts; each one's bias is learnt. Sensors in this area are ticked, appliances left out.",
+            "reference_sensor": "With two sensors, the one to trust. Leave empty to use the first sensor above.",
+            "humidity": "Optional. Humid air feels a little warmer.",
+            "lux": "Optional. A light sensor near the window.",
+            "covers": "Optional. Closed blinds keep the sun off people.",
+            "floor_probe": "Optional. A sensor in or on the floor.",
+            "heating_state": "Optional. Valve, actuator or relay for this room. Empty: the thermostat's own heating/idle state.",
+            "occupancy": "Optional. Which hours count when you say a stretch felt too cold.",
+            "neighbours": "Optional. Open-plan areas or halls whose warmth reaches this room.",
+            "facade": "The direction the room's biggest windows look out to, for sun.",
+            "glass": "Lots of glass feels colder on a frosty day.",
+            "heating_type": "How the room is heated: a screed floor is slow, radiators are quick.",
+            "room_type": "In a bathroom the floor counts more."
+          }
+        },
+        "reconfigure": {
+          "title": "{area}",
+          "description": "What the room has. To use another area, remove the room and add it again.",
+          "data": {
+            "climate": "Thermostat",
+            "thermostat_sensor": "Thermostat measures",
+            "temperature_sources": "Temperature sensors",
+            "reference_sensor": "Reference sensor",
+            "humidity": "Humidity",
+            "lux": "Light level",
+            "covers": "Blinds and curtains",
+            "floor_probe": "Floor temperature",
+            "heating_state": "Heating on/off or valve",
+            "occupancy": "Occupancy",
+            "neighbours": "Shares air with",
+            "facade": "Main windows face",
+            "glass": "Amount of glass",
+            "heating_type": "Heating",
+            "room_type": "Room type"
+          },
+          "data_description": {
+            "climate": "The room's real thermostat. Heat Habits only reads it.",
+            "thermostat_sensor": "Floor: the thermostat regulates on a floor probe, so its reading is not the air.",
+            "temperature_sources": "Every thermometer in the room counts; each one's bias is learnt. Sensors in this area are ticked, appliances left out.",
+            "reference_sensor": "With two sensors, the one to trust. Leave empty to use the first sensor above.",
+            "humidity": "Optional. Humid air feels a little warmer.",
+            "lux": "Optional. A light sensor near the window.",
+            "covers": "Optional. Closed blinds keep the sun off people.",
+            "floor_probe": "Optional. A sensor in or on the floor.",
+            "heating_state": "Optional. Valve, actuator or relay for this room. Empty: the thermostat's own heating/idle state.",
+            "occupancy": "Optional. Which hours count when you say a stretch felt too cold.",
+            "neighbours": "Optional. Open-plan areas or halls whose warmth reaches this room.",
+            "facade": "The direction the room's biggest windows look out to, for sun.",
+            "glass": "Lots of glass feels colder on a frosty day.",
+            "heating_type": "How the room is heated: a screed floor is slow, radiators are quick.",
+            "room_type": "In a bathroom the floor counts more."
+          }
+        }
+      },
+      "error": {
+        "already_configured": "This area is already a room.",
+        "no_climate": "This area has no thermostat (climate entity). Add the thermostat to the area first.",
+        "no_temperature": "The room needs a temperature: tick a sensor, or use a thermostat that measures the air.",
+        "reference_not_source": "The reference sensor must be one of the ticked temperature sensors."
+      },
+      "abort": {
+        "reconfigure_successful": "Saved."
+      }
+    }
+  },
+  "selector": {
+    "thermostat_sensor": {
+      "options": {
+        "air": "The air",
+        "floor": "The floor"
+      }
+    },
+    "facade": {
+      "options": {
+        "none": "No main windows / not known",
+        "n": "North",
+        "ne": "North-east",
+        "e": "East",
+        "se": "South-east",
+        "s": "South",
+        "sw": "South-west",
+        "w": "West",
+        "nw": "North-west"
+      }
+    },
+    "glass": {
+      "options": {
+        "low": "Little",
+        "medium": "Some",
+        "high": "Lots (big windows, glass doors)"
+      }
+    },
+    "heating_type": {
+      "options": {
+        "screed_underfloor": "Underfloor in screed",
+        "thin_underfloor": "Thin underfloor",
+        "radiators": "Radiators",
+        "air": "Warm air"
+      }
+    },
+    "room_type": {
+      "options": {
+        "living": "Living space",
+        "bedroom": "Bedroom",
+        "bathroom": "Bathroom"
+      }
     }
   }
 }
