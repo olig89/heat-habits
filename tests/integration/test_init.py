@@ -12,7 +12,7 @@ from custom_components.heat_habits.const import DOMAIN
 
 
 async def test_entry_loads_and_unloads(hass: HomeAssistant) -> None:
-    entry = MockConfigEntry(domain=DOMAIN, title="Heat Habits", data={})
+    entry = MockConfigEntry(domain=DOMAIN, title="Heat Habits", data={"outdoor": "sensor.outdoor"})
     entry.add_to_hass(hass)
 
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -31,7 +31,7 @@ async def test_yaml_setup_is_accepted(hass: HomeAssistant) -> None:
 async def test_user_flow_creates_one_hub(hass: HomeAssistant) -> None:
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
     assert result["type"] is FlowResultType.FORM
-    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"outdoor": "sensor.outdoor"})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
 
