@@ -2,3 +2,63 @@
 
 DOMAIN = "heat_habits"
 NAME = "Heat Habits"
+
+# Hub entry data: HubConfig fields except latitude, longitude and tz (from hass.config).
+CONF_OUTDOOR = "outdoor"
+CONF_WEATHER = "weather"
+CONF_FLOW_TEMPERATURE = "flow_temperature"
+CONF_PRICE_ADVICE = "price_advice"
+HUB_KEYS = (CONF_OUTDOOR, CONF_WEATHER, CONF_FLOW_TEMPERATURE, CONF_PRICE_ADVICE)
+
+# Hub options, copied into every RoomConfig at runtime.
+CONF_CLAMP_MIN = "clamp_min"
+CONF_CLAMP_MAX = "clamp_max"
+CONF_STEP = "step"
+DEFAULT_CLAMP_MIN = 16.0
+DEFAULT_CLAMP_MAX = 26.0
+DEFAULT_STEP = 0.5
+OPTION_KEYS = (CONF_CLAMP_MIN, CONF_CLAMP_MAX, CONF_STEP)
+LIMIT_LOWEST = 5.0    # the options flow accepts clamps within these
+LIMIT_HIGHEST = 35.0
+
+# Rooms are config subentries of this type; unique_id = area id = RoomConfig.room_id.
+SUBENTRY_ROOM = "room"
+
+# Room subentry data keys are RoomConfig field names.
+CONF_ROOM_ID = "room_id"
+CONF_NAME = "name"
+CONF_AREA = "area"
+CONF_CLIMATE = "climate"
+CONF_THERMOSTAT_SENSOR = "thermostat_sensor"
+CONF_TEMPERATURE_SOURCES = "temperature_sources"
+CONF_REFERENCE_SENSOR = "reference_sensor"
+CONF_HUMIDITY = "humidity"
+CONF_LUX = "lux"
+CONF_COVERS = "covers"
+CONF_FLOOR_PROBE = "floor_probe"
+CONF_HEATING_STATE = "heating_state"
+CONF_OCCUPANCY = "occupancy"
+CONF_NEIGHBOURS = "neighbours"
+CONF_FACADE = "facade"
+CONF_GLASS = "glass"
+CONF_HEATING_TYPE = "heating_type"
+CONF_ROOM_TYPE = "room_type"
+
+# Façade direction choices (the bearing the main glazing faces); "none" = no main glazing / not known.
+FACADE_NONE = "none"
+FACADES = {"n": 0.0, "ne": 45.0, "e": 90.0, "se": 135.0, "s": 180.0, "sw": 225.0, "w": 270.0, "nw": 315.0}
+
+# A temperature sensor in a room's area is left unticked when it looks like an appliance's:
+# by the integration that provides it, its device class, or a word in its or its device's name.
+APPLIANCE_PLATFORMS = frozenset({
+    "home_connect", "miele", "electrolux", "electrolux_status", "smartthinq_sensors", "lg_thinq",
+    "bosch_shc_appliances", "aeg", "candy", "haier", "whirlpool", "ge_home", "nespresso",
+    "tado_water_heater", "systemmonitor", "glances", "hassio", "unifi", "synology_dsm",
+})
+APPLIANCE_WORDS = (
+    "oven", "fridge", "refrigerator", "freezer", "washer", "washing", "dryer", "dishwasher",
+    "coffee", "kettle", "hob", "cooktop", "boiler", "water", "flow", "return", "cpu", "processor",
+    "battery", "printer", "router", "server", "nas", "outdoor", "outside", "probe", "pipe", "tank",
+    "chip", "board", "soc", "aquarium", "grill", "bbq", "sauna",
+)
+FLOOR_WORDS = ("floor", "screed")
