@@ -83,3 +83,33 @@ async def test_v010_ids_move_unique_ids_stay(hass: HomeAssistant, freezer: Froze
     assert id_of("select", f"{entry.entry_id}_study_mode") == "select.study_heat_habits_mode"
     assert id_of("button", f"{entry.entry_id}_study_too_cold") == "button.cold_in_the_study"
     assert hass.states.get("sensor.study_heat_habits_temperature") is not None
+
+
+async def test_ids_come_from_the_area_id(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    """HH-25: "Mia's Room" (area id mias_room) gives mias_room_heat_habits_*, not mia_s_room_*;
+    an entity that already has an id keeps it."""
+    await _states(hass, freezer)
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="Heat Habits", data={"outdoor": "sensor.test_outdoor"},
+        options={"clamp_min": 16.0, "clamp_max": 26.0, "step": 0.5, "open_meteo": False},
+        subentries_data=[ConfigSubentryData(
+            data={"room_id": "mias_room", "name": "Mia's Room", "climate": "climate.study"},
+            subentry_type=SUBENTRY_ROOM, title="Mia's Room", unique_id="mias_room")])
+    entry.add_to_hass(hass)
+    reg = er.async_get(hass)
+    kept = reg.async_get_or_create("sensor", DOMAIN, f"{entry.entry_id}_mias_room_feels_like",
+                                   suggested_object_id="mia_s_room_heat_habits_feels_like", config_entry=entry)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    def id_of(domain: str, key: str) -> str | None:
+        return reg.async_get_entity_id(domain, DOMAIN, f"{entry.entry_id}_mias_room_{key}")
+
+    assert id_of("sensor", "temperature") == "sensor.mias_room_heat_habits_temperature"
+    assert id_of("select", "mode") == "select.mias_room_heat_habits_mode"
+    assert id_of("button", "too_cold") == "button.mias_room_heat_habits_too_cold"
+    assert id_of("sensor", "feels_like") == kept.entity_id == "sensor.mia_s_room_heat_habits_feels_like"
+    from homeassistant.helpers import device_registry as dr
+
+    device = dr.async_get(hass).async_get(reg.async_get(id_of("sensor", "temperature")).device_id)
+    assert device.name == "Mia's Room Heat Habits"

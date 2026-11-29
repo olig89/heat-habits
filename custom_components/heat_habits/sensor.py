@@ -29,7 +29,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry,
             TemperatureSensor, FeelsLikeSensor, SuggestedSetpointSensor, TimeToTemperatureSensor,
             HeatUpRateSensor, HeatingEffectSensor, AgreementSensor)]
 
-    add_room_entities(entry, async_add_entities, make)
+    add_room_entities(entry, async_add_entities, "sensor", make)
 
 
 class _Temperature(RoomEntity, SensorEntity):

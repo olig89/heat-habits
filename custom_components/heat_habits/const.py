@@ -64,7 +64,18 @@ APPLIANCE_PLATFORMS = frozenset({
     "home_connect", "miele", "electrolux", "electrolux_status", "smartthinq_sensors", "lg_thinq",
     "bosch_shc_appliances", "aeg", "candy", "haier", "whirlpool", "ge_home", "nespresso",
     "tado_water_heater", "systemmonitor", "glances", "hassio", "unifi", "synology_dsm",
+    "fellow", "fellow_stagg", "stagg_ekg", "smarter", "ikettle", "breville", "delonghi", "de_longhi",
+    "philips_airfryer", "thermomix", "anova", "meater", "weber", "traeger",
 })
+# Words in a device's name, model or maker that mean an appliance (matched inside words too, so
+# "SmartKettle" and "Coffeemaker" count). None of its temperatures is the room's (HH-25).
+APPLIANCE_DEVICE_WORDS = (
+    "kettle", "oven", "fridge", "refrigerator", "freezer", "dishwasher", "washer", "washing", "dryer",
+    "coffee", "espresso", "cooker", "microwave", "airfryer", "air fryer", "stagg", "fellow", "thermomix",
+    "sous vide", "grill", "smoker",
+)
+# A temperature someone sets, not one measured: never a room thermometer.
+SETPOINT_WORDS = ("target", "setpoint", "set point", "set_point")
 APPLIANCE_WORDS = (
     "oven", "fridge", "refrigerator", "freezer", "washer", "washing", "dryer", "dishwasher",
     "coffee", "kettle", "hob", "cooktop", "boiler", "water", "flow", "return", "cpu", "processor",
