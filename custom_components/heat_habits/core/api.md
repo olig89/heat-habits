@@ -399,6 +399,139 @@ room's blended temperature (`RoomState.blend.t_room` over time) where the
 caller has it, else the median of that area's temperature sensors
 (`series.median_series`).
 
+### v0.2: planning and Auto (HH-32, HH-33, HH-34), lane A; cross-lane where marked
+
+Interfaces first (30 Nov 2026); the implementing PRs may add fields, never
+remove or rename them. The planner and the engine call lane B's HH-30
+`thermal.simulate` / `plannable` / `default_fit` / `loss_index` (below).
+
+#### `core/planner.py` (HH-32), lane A internal (the engine calls it; lane C reads `Plan` for the graph)
+
+```python
+PLAN_STEP = timedelta(minutes=15); PLAN_STEPS = 48          # 12 h
+LEVELS = 4                     # current setpoint ± 4 × 0.5 K (9 levels), within the clamps
+MIN_HOLD: Mapping[HeatingType, timedelta]   # change slots: screed 2 h, thin 1 h, radiators 30 min, air 15 min
+BAND = 0.5                     # K feels-like either side of the target (a hub setting later)
+BELOW_COST = 3.0               # below the band costs 3× more than above
+WEAK_CONFIDENCE = 0.3          # a borrowed slot (no lessons of its own) below this: keep the current setpoint
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PlanTarget:              # one per 15-min step, built by the engine
+    time: datetime             # the step's start
+    feels_like: float          # preferred feels-like for that half-hour (preferences)
+    confidence: float
+    lessons: int               # lessons behind the slot (0: borrowed or the frozen default)
+    correction: float          # expected feels-like correction then (forecast outdoor, forecast sun)
+    bias: float = 0.0          # thermostat sensor bias (held at now's)
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PlanStep:
+    time: datetime             # step start
+    setpoint: float            # planned thermostat setpoint during the step
+    target: float              # target room temperature (feels_like - correction); the band is ±BAND around it
+    t_room: float | None       # predicted room temperature at the step's end (None without a simulation)
+    weak: bool = False         # a weak slot: no comfort target, keep the setpoint
+    phase: str = ""            # "preheat" | "coast" | "" (a person's change in a preheat/coast step is a low-weight lesson)
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Plan:                    # to_dict / from_dict (JSON-safe; stored by the engine)
+    made_at: datetime
+    steps: tuple[PlanStep, ...]                    # PLAN_STEPS of them, from made_at
+    changes: tuple[tuple[datetime, float], ...]    # planned setpoint changes (time, value), in order
+    default: bool = False                          # the fit isn't plannable: the heating type's default lead
+    reasons: tuple[Reason, ...] = ()               # one per change ("starts warming at 05:00 so the room
+                                                   # feels 21.0 by 07:00: this floor takes about 2 h"), plus notes
+    def setpoint_at(self, t: datetime) -> float | None
+    def next_change(self, after: datetime) -> tuple[datetime, float] | None
+
+def plan(*, now: datetime, room: RoomConfig, current_setpoint: float, targets: Sequence[PlanTarget],
+         fit: ThermalFit | None, start: Sequence[ThermalRow], inputs: SimInputs,
+         earliest_change: datetime | None = None, max_changes: int = 8,
+         price_now: str | None = None, price: Any = None, band: float = BAND,
+         simulate: Callable[..., Trajectory | None] | None = None) -> Plan
+    """Dynamic programming over (change slot, setpoint level): cost = comfort error (below the band
+    × BELOW_COST) + a penalty per change; weak slots cost only a deviation from the current
+    setpoint. No change before earliest_change (a hold, the 15-min spacing); at most max_changes.
+    price_now "hold_back": no level above the current setpoint; "boost": none below. `price`
+    (v0.3) is accepted and ignored. Not plannable(fit): the heating type's DEFAULT_LEAD (raises
+    that much early, lowerings on time), Plan.default = True and a reason says so. `simulate`
+    defaults to thermal.simulate (tests inject one)."""
+```
+
+#### `core/engine.py` Auto (HH-33), cross-lane (lane C's HH-36/37 call it)
+
+```python
+class RoomEngine:                       # additions; STORAGE_VERSION 2 -> 3 with a migration
+    def decide(self, now: datetime, history: RoomHistory, *, mode: str, paused: bool = False,
+               price_now: str | None = None, limits: tuple[float, float, float] | None = None) -> Decision
+        """What Auto does now. mode "off" | "suggest" | "auto" (anything else reads as suggest).
+        Re-plans when the plan is missing, older than 1 h, past a planned change, or the thermostat
+        changed since; never acts on a plan older than 2 h. Holds: a person's change or another
+        automation's (not ours, not after_restart) holds >= 2 h and until the plan's next planned
+        change; our own write's echo (the write log, or the written value / its rounding within
+        10 min) holds nothing and is never a lesson. Writes only in mode auto, not paused, outside
+        a hold, >= 15 min after the last write, <= 8 writes per local day, at most 0.5 K from the
+        live setpoint, within the clamps and `limits` (the thermostat's min_temp, max_temp,
+        target_temp_step), and only when the plan's setpoint differs from the live one by at
+        least half a step and isn't just the thermostat's rounding of our last write."""
+
+    def record_write(self, time: datetime, value: float, *, context_id: str | None = None) -> None
+        """The HA layer wrote `value` (after its own re-check). Goes into the write log and last write."""
+
+    @property
+    def plan(self) -> Plan | None: ...           # the current plan (for the day graph)
+    @property
+    def hold(self) -> Hold | None: ...           # the hold in force, if any
+    @property
+    def write_log(self) -> tuple[WriteRecord, ...]: ...   # the last 2 days
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Decision:                                  # to_dict
+    time: datetime
+    action: str                                  # "write" | "hold" | "none"
+    setpoint: float | None = None                # the value to write (action "write"), limits applied
+    assumed_setpoint: float | None = None        # the live setpoint the decision assumed (the HA layer's
+                                                 # re-check drops the write if the live one differs)
+    hold_until: datetime | None = None
+    next_check: datetime | None = None           # when to decide again at the latest (a planned change,
+                                                 # the hold's end, the 15-min spacing)
+    reasons: tuple[Reason, ...] = ()             # why (logbook text from the first)
+    plan: Plan | None = None
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Hold:                                      # to_dict / from_dict; persisted
+    since: datetime
+    until: datetime
+    why: str                                     # "person" | "automation"
+    setpoint: float                              # the setpoint that started it
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WriteRecord:                               # to_dict / from_dict; persisted
+    time: datetime
+    value: float
+    context_id: str | None = None
+```
+
+Persisted in `to_dict()` from version 3: `hold`, `last_write`, `write_log` (2 days), `plan`.
+Version-2 state migrates with none of them.
+
+#### `core/leak.py` (HH-34), cross-lane (lane C's runtime calls it after each nightly refit)
+
+```python
+LEAK_RATIO = 1.5; LEAK_MIN_PEERS = 3
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LeakFlag:
+    room_id: str
+    ratio: float          # this room's loss_index / the median of plannable rooms of its heating type
+    peers: int            # plannable rooms of that type compared (incl. this one)
+    text: str             # "loses heat about 1.8× faster than similar rooms: check windows, doors and vents"
+
+def leak_flags(rooms: Mapping[str, tuple[HeatingType, ThermalFit | None]]) -> dict[str, LeakFlag]
+    """Flags only rooms whose type has >= LEAK_MIN_PEERS plannable rooms and whose loss_index is
+    >= LEAK_RATIO × their median. Rooms not flagged are absent."""
+```
+
 ## Lane B: thermal model
 
 ### `core/thermal.py` (HH-05), cross-lane (lane A's engine and suggest call it)
