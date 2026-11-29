@@ -30,6 +30,8 @@ from .const import (
     CONF_CLAMP_MAX,
     CONF_CLAMP_MIN,
     CONF_OPEN_METEO,
+    CONF_PAUSE_WHILE_ENTITY,
+    CONF_PAUSE_WHILE_STATES,
     CONF_OUTDOOR,
     CONF_STEP,
     DEFAULT_CLAMP_MAX,
@@ -46,7 +48,7 @@ from .core.open_meteo import CREDIT
 from .core.types import ChangeSource, ComfortReport, Feeling, Lesson, RoomState
 from .entity import room_unique_id
 from .journal import lesson_message, report_message
-from .runtime import MODES, HeatHabitsRuntime
+from .runtime import MODES, AutoNeedsConfirmation, HeatHabitsRuntime
 
 RECENT_LESSONS = 20
 RECENT_REPORTS = 10
@@ -59,7 +61,7 @@ ENTITY_KEYS = {
 
 
 def async_register_websocket(hass: HomeAssistant) -> None:
-    for command in (ws_subscribe, ws_room_detail, ws_report, ws_set_mode,
+    for command in (ws_subscribe, ws_room_detail, ws_report, ws_set_mode, ws_set_pause, ws_retry_writes,
                     ws_room_defaults, ws_save_hub, ws_save_room, ws_remove_room):
         websocket_api.async_register_command(hass, command)
 
@@ -122,6 +124,24 @@ def _entity_ids(hass: HomeAssistant, entry: ConfigEntry, room_id: str) -> dict[s
             for domain, keys in ENTITY_KEYS.items() for key in keys}
 
 
+def _auto(rt: HeatHabitsRuntime, room_id: str) -> dict[str, Any]:
+    """Auto's state for the page: may it be chosen, and is it writing."""
+    stored = rt.store.room(room_id)
+    stopped = stored.get("writes_stopped")
+    skip = rt.writer.skips.get(room_id)
+    hold = rt.engines[room_id].hold
+    return {
+        "allowed": rt.auto_allowed(room_id),
+        "unlocked": rt.auto_unlocked(room_id),
+        "stopped": bool(stopped),
+        "stopped_why": stopped.get("why") if stopped else None,
+        "retrying": bool(stored.get("write_retry")),
+        "failures": int(stored.get("write_failures", 0)),
+        "skip": None if skip is None else {"time": skip[0].isoformat(), "why": skip[1]},
+        "hold": None if hold is None else hold.to_dict(),
+    }
+
+
 def snapshot(hass: HomeAssistant) -> dict[str, Any]:
     """Everything the page shows."""
     entry = _entry(hass)
@@ -145,6 +165,7 @@ def snapshot(hass: HomeAssistant) -> dict[str, Any]:
             "floor_id": area.floor_id if area else None,
             "config": {**sub.data, "windows": windows_from_data(sub.data)},
             "mode": rt.mode(room_id) if rt else None,
+            "auto": _auto(rt, room_id) if rt else None,
             "state": _state(rt.states.get(room_id)) if rt and rt.learning(room_id) else None,
             "entities": _entity_ids(hass, entry, room_id),
         })
@@ -165,7 +186,11 @@ def snapshot(hass: HomeAssistant) -> dict[str, Any]:
             CONF_CLAMP_MAX: options.get(CONF_CLAMP_MAX, DEFAULT_CLAMP_MAX),
             CONF_STEP: options.get(CONF_STEP, DEFAULT_STEP),
             CONF_OPEN_METEO: options.get(CONF_OPEN_METEO, DEFAULT_OPEN_METEO),
+            CONF_PAUSE_WHILE_ENTITY: options.get(CONF_PAUSE_WHILE_ENTITY),
+            CONF_PAUSE_WHILE_STATES: list(options.get(CONF_PAUSE_WHILE_STATES) or ()),
         },
+        "pause": None if rt is None else {
+            "on": rt.writer.pause_auto, "paused": rt.writer.paused(), "reason": rt.writer.pause_reason()},
         "sunshine": {
             "enabled": sun.enabled if sun else options.get(CONF_OPEN_METEO, DEFAULT_OPEN_METEO),
             "fetched_at": sun.fetched_at.isoformat() if sun and sun.fetched_at else None,
@@ -301,13 +326,40 @@ async def ws_report(hass: HomeAssistant, connection: websocket_api.ActiveConnect
     vol.Required("type"): f"{DOMAIN}/set_mode",
     vol.Required("room_id"): str,
     vol.Required("mode"): vol.In(list(MODES)),
+    vol.Optional("confirm", default=False): bool,
 })
 @websocket_api.async_response
 async def ws_set_mode(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
-    """Off or Suggest (the room's mode select)."""
+    """Off, Suggest or Auto (the room's mode select). Auto needs ``confirm`` until the room's
+    suggestions have matched what people set."""
     if (rt := _loaded_room(hass, connection, msg)) is None:
         return
-    await rt.async_set_mode(msg["room_id"], msg["mode"])
+    try:
+        await rt.async_set_mode(msg["room_id"], msg["mode"], confirmed=msg["confirm"])
+    except AutoNeedsConfirmation:
+        connection.send_error(msg["id"], "auto_needs_confirmation", "Auto needs a confirmation")
+        return
+    connection.send_result(msg["id"], {})
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/set_pause", vol.Required("on"): bool})
+@websocket_api.async_response
+async def ws_set_pause(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Pause Auto everywhere (the hub's switch)."""
+    if (rt := _runtime(_entry(hass))) is None:
+        connection.send_error(msg["id"], "not_loaded", "Heat Habits isn't running")
+        return
+    await rt.writer.async_set_pause(msg["on"])
+    connection.send_result(msg["id"], {})
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/retry_writes", vol.Required("room_id"): str})
+@websocket_api.async_response
+async def ws_retry_writes(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """"Try again" after writes were stopped: the next successful write clears the problem."""
+    if (rt := _loaded_room(hass, connection, msg)) is None:
+        return
+    await rt.writer.async_retry(msg["room_id"])
     connection.send_result(msg["id"], {})
 
 
@@ -360,6 +412,8 @@ OPTIONS_SCHEMA = vol.Schema({
     vol.Required(CONF_CLAMP_MAX): vol.Coerce(float),
     vol.Required(CONF_STEP): vol.Coerce(float),
     vol.Required(CONF_OPEN_METEO): bool,
+    vol.Optional(CONF_PAUSE_WHILE_ENTITY): vol.Any(None, str),
+    vol.Optional(CONF_PAUSE_WHILE_STATES): [str],
 })
 
 
@@ -382,6 +436,9 @@ def ws_save_hub(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
         connection.send_error(msg["id"], "same_as_outdoor", "The flow temperature can't be the outdoor sensor")
         return
     options = dict(msg["options"])
+    if CONF_PAUSE_WHILE_ENTITY in options:
+        options[CONF_PAUSE_WHILE_ENTITY] = options[CONF_PAUSE_WHILE_ENTITY] or None
+        options[CONF_PAUSE_WHILE_STATES] = [s.strip() for s in options.get(CONF_PAUSE_WHILE_STATES) or () if s.strip()]
     if errors := options_errors(options):
         key = next(iter(errors.values()))
         connection.send_error(msg["id"], key, key)

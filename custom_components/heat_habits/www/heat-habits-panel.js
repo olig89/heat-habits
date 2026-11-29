@@ -9,10 +9,11 @@
 // integration so a tab still holding old page code after an update says so.
 const PANEL_VERSION = "0.1.5";
 
-const MODE_LABEL = { off: "Off", suggest: "Suggest" };
+const MODE_LABEL = { off: "Off", suggest: "Suggest", auto: "Auto" };
 const MODE_HELP = {
   off: "Learns nothing and shows nothing. Changes made while it's off are never learnt.",
   suggest: "Learns from your changes and suggests a setpoint. It never changes the thermostat.",
+  auto: "Sets the thermostat itself, at most 0.5 K at a time, a few times a day. A change you make holds the room for at least 2 hours.",
 };
 // "Just right" stays an entity and a service value, but the page doesn't offer it (Oli, HH-26:
 // nobody reports it).
@@ -37,7 +38,21 @@ const GLASS_SHORT = { low: "a little glass", medium: "some glass", high: "lots o
 const HEATING_TYPE = [["screed_underfloor", "Underfloor in screed"], ["thin_underfloor", "Thin underfloor"], ["radiators", "Radiators"], ["air", "Warm air"]];
 const ROOM_TYPE = [["living", "Living space"], ["bedroom", "Bedroom"], ["bathroom", "Bathroom"]];
 const THERMOSTAT_SENSOR = [["air", "The air"], ["floor", "The floor (a floor probe)"]];
+const AUTO_CONFIRM =
+  "Let Heat Habits set this room's thermostat?\n\nIts suggestions haven't matched what you set often enough to switch on by themselves yet. " +
+  "In Auto it changes the setpoint by at most 0.5 K at a time and at most 8 times a day, within your limits. " +
+  "A change you make at the thermostat or in the app holds the room for at least 2 hours and is learnt from. " +
+  "Switching back to Suggest leaves the thermostat where it is.";
+const SKIP_TEXT = {
+  paused: "Auto is paused", startup: "waiting a few minutes after a restart", stopped: "writes stopped after failures",
+  unavailable: "the thermostat is unavailable", hvac_mode: "the thermostat isn't heating (its mode isn't heat)",
+  no_setpoint: "the thermostat has no setpoint", changed: "the setpoint changed just before", too_big: "more than 0.5 K at once",
+  limits: "outside the limits", step: "not on the thermostat's step", spacing: "one write per 15 minutes",
+  daily_cap: "8 writes today", failed: "the last write didn't work",
+};
 const ERRORS = {
+  auto_needs_confirmation: "Auto needs your confirmation for this room.",
+  pause_while_needs_states: "Say which states pause Auto.",
   unauthorized: "Only an administrator can change this.",
   not_set_up: "Heat Habits isn't set up. Add it under Settings → Devices & services.",
   not_loaded: "Heat Habits isn't running. Check Settings → Devices & services.",
@@ -117,7 +132,8 @@ const PICKERS = {
   outdoor: { label: "Outdoor temperature", domains: ["sensor"], classes: ["temperature"], help: "A sensor outside, out of the sun. Cold glass and heat loss follow it." },
   weather: { label: "Weather", domains: ["weather"], help: "Optional. Its cloud cover tells how much sun reaches the windows when Open-Meteo is off." },
   flow_temperature: { label: "Heating flow temperature", domains: ["sensor"], classes: ["temperature"], help: "Optional. The water temperature going to the floor or radiators: a warmer flow heats faster." },
-  price_advice: { label: "Price advice (Watt Window)", domains: ["sensor"], help: "Optional. Not used yet; from v0.3 cheap hours can store heat." },
+  price_advice: { label: "Price advice (Watt Window)", domains: ["sensor"], help: "Optional. While it says hold back, Auto never raises a setpoint; while it says boost, never lowers one." },
+  pause_while_entity: { label: "Pause Auto while", help: "Optional. While this entity is in one of the states below (an away mode that isn't home, an input_boolean that is on), Auto writes nothing anywhere. When it stops, rooms resume after 15 minutes." },
   temperature_sources: { label: "Temperature sensors", domains: ["sensor"], classes: ["temperature"], multi: true, help: "Every thermometer in the room counts; each one's bias is learnt. Sensors in the area are ticked, appliances left out." },
   reference_sensor: { label: "Reference sensor", domains: ["sensor"], classes: ["temperature"], help: "Optional. With two sensors, the one to trust. Empty: the first sensor above." },
   humidity: { label: "Humidity", domains: ["sensor"], classes: ["humidity"], help: "Optional. Humid air feels a little warmer." },
@@ -375,6 +391,9 @@ class HeatHabitsPanel extends HTMLElement {
     const reports = det?.data?.reports || [];
     const fit = det?.data?.fit;
     return `${back}
+      ${room.auto?.stopped ? `<div class="card warn"><b>Auto stopped setting this thermostat</b> after three writes didn't work (${esc(room.auto.stopped_why || "")}).
+        ${room.auto.retrying ? `<div class="meta">Trying again with the next write…</div>` : `<div class="row"><button class="btn small" data-action="retry" data-room="${esc(room.id)}">Try again</button></div>`}</div>` : ""}
+      ${room.mode === "auto" && room.auto?.skip && !room.auto?.stopped ? `<div class="meta">Last write held back: ${esc(SKIP_TEXT[room.auto.skip.why] || room.auto.skip.why)}.</div>` : ""}
       <div class="card">${head}
         ${this._figures(room, s)}
         <div class="meta">Air ${num(s.temperature)} °C${this._direction(room, s).label ? ` · ${esc(this._direction(room, s).label)}` : ""} · updated ${esc(when(s.time))}</div>
@@ -424,6 +443,20 @@ class HeatHabitsPanel extends HTMLElement {
     return `<b>${esc(who || "Someone")}</b> · <span class="t">${esc(stamp(iso))}</span> · ${esc(what)}`;
   }
 
+  // Auto asks for a confirmation until the room's suggestions have matched what people set.
+  async _setMode(roomId, mode) {
+    try {
+      await this._hass.callWS({ type: "heat_habits/set_mode", room_id: roomId, mode });
+    } catch (err) {
+      if (err.code === "auto_needs_confirmation" && confirm(AUTO_CONFIRM)) {
+        await this._ws({ type: "heat_habits/set_mode", room_id: roomId, mode, confirm: true }, "Auto is on for this room.");
+        return;
+      }
+      this._notice = err.code === "auto_needs_confirmation" ? null : { text: ERRORS[err.code] || err.message || String(err), bad: true };
+    }
+    this._render();
+  }
+
   async _loadDetail(roomId, quiet) {
     if (!quiet) this._detail[roomId] = { loading: true };
     try {
@@ -444,7 +477,10 @@ class HeatHabitsPanel extends HTMLElement {
     const o = d.options;
     const taken = new Set(d.rooms.map((r) => r.id));
     const free = Object.values(this._hass.areas || {}).filter((a) => !taken.has(a.area_id)).sort((a, b) => a.name.localeCompare(b.name));
+    const pause = d.pause || {};
     return `
+      <div class="card ${pause.paused ? "notice" : ""}"><div class="row spread"><div><b>Auto ${pause.paused ? "is paused" : "is on where a room is set to Auto"}</b>${pause.reason ? `<div class="meta">${esc(pause.reason)}</div>` : ""}</div>
+        <button class="btn small" data-action="pause" data-on="${pause.on ? "0" : "1"}">${pause.on ? "Resume Auto" : "Pause Auto"}</button></div></div>
       <h2>Rooms</h2>
       <div class="card">
         ${d.rooms.length ? `<table class="plain">${d.rooms.map((r) => `<tr><td><b>${esc(r.name)}</b><div class="meta">${esc(this._name(r.config.climate))} · ${(r.config.temperature_sources || []).length} more thermometer${(r.config.temperature_sources || []).length === 1 ? "" : "s"} · ${esc(windowsText(r.config.windows))} · ${esc((HEATING_TYPE.find(([k]) => k === r.config.heating_type) || [, r.config.heating_type])[1])} · ${esc(MODE_LABEL[r.mode] || "")}</div></td>
@@ -462,6 +498,7 @@ class HeatHabitsPanel extends HTMLElement {
         <div>Price advice: ${hub.price_advice ? esc(this._name(hub.price_advice)) : "<span class='muted'>none</span>"}</div>
         <div>Suggestions between <b>${num(o.clamp_min)}</b> and <b>${num(o.clamp_max)} °C</b>, in steps of <b>${esc(o.step)} K</b></div>
         <div>Sunshine from Open-Meteo: <b>${o.open_meteo ? "on" : "off"}</b>${o.open_meteo ? this._sunState(d.sunshine) : ""}</div>
+        <div>Pause Auto while: ${o.pause_while_entity ? `<b>${esc(this._name(o.pause_while_entity))}</b> is ${esc((o.pause_while_states || []).join(" or "))}` : "<span class='muted'>not set</span>"}</div>
         <div class="row"><button class="btn small" data-action="edit-hub">Change</button></div>
       </div>
       <p class="explain">Settings are only shown to administrators. Everyone who can open this page can see the rooms, say how one feels and set a room's mode. The same settings are on the Heat Habits entry under Settings → Devices &amp; services.</p>`;
@@ -493,7 +530,7 @@ class HeatHabitsPanel extends HTMLElement {
     const area = draft.area_id;
     const inArea = (e) => area && this._areaOf(e) === area;
     const fits = (e) => {
-      if (!spec.domains.includes(e.split(".")[0])) return false;
+      if (spec.domains && !spec.domains.includes(e.split(".")[0])) return false;
       if (!spec.classes) return true;
       return spec.classes.includes(this._hass.states[e]?.attributes?.device_class);
     };
@@ -517,6 +554,9 @@ class HeatHabitsPanel extends HTMLElement {
         ${this._picker(h, "weather")}
         ${this._picker(h, "flow_temperature")}
         ${this._picker(h, "price_advice")}
+        ${this._picker(h, "pause_while_entity")}
+        ${h.pause_while_entity ? `<label>…is in one of these states <input type="text" value="${esc(h.pause_while_states)}" data-hub-field="pause_while_states" placeholder="away, vacation">
+          <span class="help">Separate states with commas. Now: ${esc(this._hass.states[h.pause_while_entity]?.state ?? "unknown")}.</span></label>` : ""}
         <div class="twocol">
           ${n("clamp_min", "Lowest setpoint", "°C", 0.5)}
           ${n("clamp_max", "Highest setpoint", "°C", 0.5)}
@@ -584,7 +624,7 @@ class HeatHabitsPanel extends HTMLElement {
   }
 
   _startHubDraft(d) {
-    this._hubDraft = { ...d.hub, ...d.options, search: {} };
+    this._hubDraft = { ...d.hub, ...d.options, pause_while_states: (d.options.pause_while_states || []).join(", "), search: {} };
   }
 
   async _startRoomDraft(d, areaId) {
@@ -696,7 +736,11 @@ class HeatHabitsPanel extends HTMLElement {
         const msg = {
           type: "heat_habits/save_hub",
           hub: { outdoor: h.outdoor || "", weather: h.weather || null, flow_temperature: h.flow_temperature || null, price_advice: h.price_advice || null },
-          options: { clamp_min: Number(h.clamp_min), clamp_max: Number(h.clamp_max), step: Number(h.step), open_meteo: !!h.open_meteo },
+          options: {
+            clamp_min: Number(h.clamp_min), clamp_max: Number(h.clamp_max), step: Number(h.step), open_meteo: !!h.open_meteo,
+            pause_while_entity: h.pause_while_entity || null,
+            pause_while_states: String(h.pause_while_states || "").split(",").map((x) => x.trim()).filter(Boolean),
+          },
         };
         this._ws(msg, "Saved. Heat Habits restarts with the new settings.").then((ok) => {
           if (ok) { this._hubDraft = null; this._render(); }
@@ -723,6 +767,12 @@ class HeatHabitsPanel extends HTMLElement {
       case "remove-window":
         this._roomDraft.windows.splice(Number(t.dataset.index), 1);
         this._render();
+        break;
+      case "pause":
+        this._ws({ type: "heat_habits/set_pause", on: t.dataset.on === "1" }, t.dataset.on === "1" ? "Auto is paused: no thermostat is changed." : "Auto resumes.");
+        break;
+      case "retry":
+        this._ws({ type: "heat_habits/retry_writes", room_id: room }, "Trying again with the next write.");
         break;
       case "room-settings":
         // Open this room's editor; Cancel or Save comes back here.
@@ -760,7 +810,7 @@ class HeatHabitsPanel extends HTMLElement {
     const t = ev.target;
     const d = this._data;
     if (t.dataset.action === "mode") {
-      this._ws({ type: "heat_habits/set_mode", room_id: t.dataset.room, mode: t.value });
+      this._setMode(t.dataset.room, t.value);
       return;
     }
     if (t.dataset.action === "pick-area") {
@@ -850,6 +900,8 @@ const STYLES = `
   .btn.feel-too_cold { border-color: var(--state-climate-cool-color, #2b9af9); color: var(--state-climate-cool-color, #2b9af9); }
   .btn.feel-too_warm { border-color: var(--state-climate-heat-color, #ff8100); color: var(--state-climate-heat-color, #ff8100); }
   .pill { font:inherit; font-size:12px; border-radius:12px; padding:3px 8px; border:1px solid var(--divider-color); background: var(--secondary-background-color); color: var(--primary-text-color); }
+  .pill.mode-auto { background: color-mix(in srgb, var(--primary-color) 22%, var(--card-background-color)); border-color: var(--primary-color); }
+  .row.spread { justify-content:space-between; margin-top:0; }
   .pill.mode-suggest { background: color-mix(in srgb, var(--success-color, #43a047) 20%, var(--card-background-color)); border-color: var(--success-color, #43a047); }
   .pill.mode-off { opacity:.7; }
   table { border-collapse:collapse; width:100%; font-size:14px; }

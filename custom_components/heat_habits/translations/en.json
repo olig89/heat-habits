@@ -51,20 +51,25 @@
           "clamp_min": "Lowest setpoint",
           "clamp_max": "Highest setpoint",
           "step": "Step",
-          "open_meteo": "Use Open-Meteo for sunshine"
+          "open_meteo": "Use Open-Meteo for sunshine",
+          "pause_while_entity": "Pause Auto while",
+          "pause_while_states": "…is in one of these states"
         },
         "data_description": {
           "clamp_min": "Never suggest below this.",
           "clamp_max": "Never suggest above this.",
           "step": "Suggestions are rounded to this, like the thermostat's own buttons.",
-          "open_meteo": "How much sun reaches each room's windows, hour by hour. To get it, your home's approximate location (rounded to about 1 km) is sent to Open-Meteo about once an hour. Free, no account. Off: rooms use a light sensor or the weather's cloud cover instead. Weather data by Open-Meteo.com (CC BY 4.0)."
+          "open_meteo": "How much sun reaches each room's windows, hour by hour. To get it, your home's approximate location (rounded to about 1 km) is sent to Open-Meteo about once an hour. Free, no account. Off: rooms use a light sensor or the weather's cloud cover instead. Weather data by Open-Meteo.com (CC BY 4.0).",
+          "pause_while_entity": "Optional. While this entity is in one of the states below (for example an away mode that isn't home, or an input_boolean that is on), Auto writes nothing anywhere. When it stops, rooms resume after 15 minutes.",
+          "pause_while_states": "The states that pause Auto, e.g. away, on."
         }
       }
     },
     "error": {
       "max_not_above_min": "The highest setpoint must be above the lowest.",
       "step_too_large": "The step is larger than the range between the limits.",
-      "out_of_range": "Setpoints must be between 5 and 35 °C, and the step between 0.1 and 1 K."
+      "out_of_range": "Setpoints must be between 5 and 35 °C, and the step between 0.1 and 1 K.",
+      "pause_while_needs_states": "Say which states pause Auto."
     }
   },
   "config_subentries": {
@@ -264,7 +269,8 @@
         "name": "Mode",
         "state": {
           "off": "Off",
-          "suggest": "Suggest"
+          "suggest": "Suggest",
+          "auto": "Auto"
         }
       }
     },
@@ -280,6 +286,11 @@
       },
       "reset_learning": {
         "name": "Reset learning"
+      }
+    },
+    "switch": {
+      "pause_auto": {
+        "name": "Pause Auto"
       }
     }
   },
@@ -322,6 +333,15 @@
     },
     "start_after_end": {
       "message": "The stretch must start before it ends."
+    },
+    "auto_needs_confirmation": {
+      "message": "{room} isn't ready for Auto on its own yet: its suggestions haven't matched what you set often enough. Turn Auto on from the Heat Habits page, which asks you to confirm."
+    }
+  },
+  "issues": {
+    "writes_failed": {
+      "title": "Heat Habits stopped setting {room}'s thermostat",
+      "description": "Three writes in a row didn't work ({why}). Auto writes nothing more in {room} until you press **Try again** on the room's page in Heat Habits, or change the room's settings. The room stays in Auto and keeps planning."
     }
   }
 }

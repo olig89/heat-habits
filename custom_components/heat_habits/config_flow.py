@@ -44,6 +44,8 @@ from homeassistant.helpers.selector import (
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
+    TextSelector,
+    TextSelectorConfig,
 )
 
 from .areas import area_name, climates_in_area, temperature_sensors
@@ -65,6 +67,8 @@ from .const import (
     CONF_NEIGHBOURS,
     CONF_OCCUPANCY,
     CONF_OPEN_METEO,
+    CONF_PAUSE_WHILE_ENTITY,
+    CONF_PAUSE_WHILE_STATES,
     CONF_OUTDOOR,
     CONF_PRICE_ADVICE,
     CONF_REFERENCE_SENSOR,
@@ -194,6 +198,8 @@ def options_errors(options: Mapping[str, Any]) -> dict[str, str]:
         return {CONF_CLAMP_MAX: "max_not_above_min"}
     if hi - lo < step:
         return {CONF_STEP: "step_too_large"}
+    if options.get(CONF_PAUSE_WHILE_ENTITY) and not options.get(CONF_PAUSE_WHILE_STATES):
+        return {CONF_PAUSE_WHILE_STATES: "pause_while_needs_states"}
     return {}
 
 
@@ -207,7 +213,10 @@ class HeatHabitsOptionsFlow(OptionsFlow):
             options = {CONF_CLAMP_MIN: float(user_input[CONF_CLAMP_MIN]),
                        CONF_CLAMP_MAX: float(user_input[CONF_CLAMP_MAX]),
                        CONF_STEP: float(user_input[CONF_STEP]),
-                       CONF_OPEN_METEO: bool(user_input.get(CONF_OPEN_METEO, DEFAULT_OPEN_METEO))}
+                       CONF_OPEN_METEO: bool(user_input.get(CONF_OPEN_METEO, DEFAULT_OPEN_METEO)),
+                       CONF_PAUSE_WHILE_ENTITY: user_input.get(CONF_PAUSE_WHILE_ENTITY) or None,
+                       CONF_PAUSE_WHILE_STATES: [s.strip() for s in user_input.get(CONF_PAUSE_WHILE_STATES) or ()
+                                                 if str(s).strip()]}
             if not (errors := options_errors(options)):
                 return self.async_create_entry(data={**self.config_entry.options, **options})
         values = user_input or self.config_entry.options
@@ -222,6 +231,10 @@ class HeatHabitsOptionsFlow(OptionsFlow):
             NumberSelectorConfig(min=0.1, max=1.0, step=0.1, unit_of_measurement="K", mode=NumberSelectorMode.BOX))
         schema[vol.Required(CONF_OPEN_METEO, default=values.get(CONF_OPEN_METEO, DEFAULT_OPEN_METEO))] = (
             BooleanSelector())
+        schema[_optional(CONF_PAUSE_WHILE_ENTITY, values.get(CONF_PAUSE_WHILE_ENTITY))] = EntitySelector(
+            EntitySelectorConfig())
+        schema[_optional(CONF_PAUSE_WHILE_STATES, values.get(CONF_PAUSE_WHILE_STATES))] = TextSelector(
+            TextSelectorConfig(multiple=True))
         return self.async_show_form(step_id="init", data_schema=vol.Schema(schema), errors=errors)
 
 

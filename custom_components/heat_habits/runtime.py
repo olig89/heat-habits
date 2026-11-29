@@ -27,7 +27,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import CALLBACK_TYPE, Event, EventStateChangedData, HomeAssistant, State, callback
+from homeassistant.core import CALLBACK_TYPE, Context, Event, EventStateChangedData, HomeAssistant, State, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import (
     async_call_later,
@@ -49,6 +49,7 @@ from .recorder_adapter import Bootstrap, async_read_rows, state_to_row
 from .storage import KEEP, HabitsStore
 from .sunshine import Sunshine
 from .weather_forecast import WeatherForecast
+from .writer import AutoWriter
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -59,7 +60,14 @@ RAW_KEEP = STEP_SPAN            # raw rows kept in memory; older history is in t
 NIGHTLY = {"hour": 3, "minute": 30, "second": 0}  # local time
 MODE_OFF = "off"
 MODE_SUGGEST = "suggest"
-MODES = (MODE_OFF, MODE_SUGGEST)
+MODE_AUTO = "auto"
+MODES = (MODE_OFF, MODE_SUGGEST, MODE_AUTO)
+AUTO_UNLOCK_AGREEMENT = 0.8   # Auto unlocks on its own at 80 % agreement…
+AUTO_UNLOCK_N = 10            # …over at least 10 manual changes in 14 days (else it needs a confirmation)
+
+
+class AutoNeedsConfirmation(Exception):
+    """Auto was asked for without the confirmation it needs (its suggestions haven't matched yet)."""
 # Decisions (HH-36): after every step, at each room's next_check, and soon after its thermostat's
 # setpoint or mode changes (debounced: a change often arrives as several state writes).
 DECIDE_DEBOUNCE = 30          # seconds
@@ -175,6 +183,8 @@ class HeatHabitsRuntime:
         self._soon: dict[str, CALLBACK_TYPE] = {}     # room -> a debounced decide after a thermostat change
         self._climates: dict[str, str] = {r.climate: r.room_id for r in self.rooms.values()}
         self._sun: SunInputs | None = None            # the hub's sun inputs for the jobs running now
+        self.write_listeners: list[Callable[[RoomConfig, str, Context], None]] = []
+        self.writer = AutoWriter(self)
 
     @property
     def duty_entities(self) -> set[str]:
@@ -192,6 +202,7 @@ class HeatHabitsRuntime:
             changed = True
         if changed:
             await self.store.async_save()
+        self.writer.async_start()
         for room_id, room in self.rooms.items():
             saved = self.store.room(room_id).get("engine")
             engine = None
@@ -211,18 +222,41 @@ class HeatHabitsRuntime:
 
     # --- modes, reports, reset (HH-14) ---------------------------------------------------
 
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
     def mode(self, room_id: str) -> str:
-        return self.store.room(room_id).get("mode", MODE_SUGGEST)
+        """The room's mode. An unknown stored mode (e.g. after a downgrade) reads as Suggest."""
+        mode = self.store.room(room_id).get("mode", MODE_SUGGEST)
+        return mode if mode in MODES else MODE_SUGGEST
+
+    def auto_unlocked(self, room_id: str) -> bool:
+        """Its suggestions have matched what people set: >= 80 % of >= 10 changes in 14 days."""
+        s = self.states.get(room_id)
+        return bool(s and s.agreement is not None and s.agreement >= AUTO_UNLOCK_AGREEMENT
+                    and s.agreement_n >= AUTO_UNLOCK_N)
+
+    def auto_allowed(self, room_id: str) -> bool:
+        """Auto may be chosen without asking: unlocked, or confirmed once for this room."""
+        return self.auto_unlocked(room_id) or bool(self.store.room(room_id).get("auto_confirmed"))
 
     def learning(self, room_id: str) -> bool:
         return self.mode(room_id) != MODE_OFF
 
-    async def async_set_mode(self, room_id: str, mode: str) -> None:
+    async def async_set_mode(self, room_id: str, mode: str, *, confirmed: bool = False) -> None:
         """Off: the room stops learning and shows nothing. Back on: what changed while it was off
-        is never learnt, and it steps at once."""
+        is never learnt, and it steps at once. Auto needs ``confirmed`` until it unlocks on
+        agreement; leaving Auto leaves the thermostat where it is."""
         if mode not in MODES:
             raise ValueError(mode)
-        if mode == self.mode(room_id):
+        if mode == MODE_AUTO and not self.auto_allowed(room_id):
+            if not confirmed:
+                raise AutoNeedsConfirmation(room_id)
+        if mode == MODE_AUTO and confirmed:
+            self.store.room(room_id)["auto_confirmed"] = True
+        old = self.mode(room_id)
+        if mode == old:
             return
         now = dt_util.utcnow()
         self.store.room(room_id)["mode"] = mode
@@ -231,8 +265,12 @@ class HeatHabitsRuntime:
             self.store.schedule_save()
             self._publish()
             return
-        self.engines[room_id].skip_changes(now)
-        await self.async_step(now, [room_id])
+        if old == MODE_OFF:
+            self.engines[room_id].skip_changes(now)
+            await self.async_step(now, [room_id])
+            return
+        self.store.schedule_save()
+        await self.async_decide(now, [room_id])
 
     async def async_report(self, room_id: str, feeling: Feeling, *, start: datetime | None = None,
                            end: datetime | None = None, user_id: str | None = None,
@@ -255,6 +293,7 @@ class HeatHabitsRuntime:
     async def async_shutdown(self) -> None:
         """Stop listening and the schedules, let a running step finish, save."""
         self._closed = True
+        self.writer.async_stop()
         for unsub in [*self._unsubs, *self._checks.values(), *self._soon.values()]:
             unsub()
         self._unsubs.clear()
@@ -438,6 +477,7 @@ class HeatHabitsRuntime:
         rooms = [r for r in (room_ids if room_ids is not None else list(self.rooms)) if self.learning(r)]
         if not rooms:
             return
+        recheck: dict[str, datetime] = {}
         async with self._lock:
             if self._sun is None:
                 self._sun = self.sun_inputs(now)
@@ -452,11 +492,13 @@ class HeatHabitsRuntime:
                     continue
                 self.decisions[room_id] = decision
                 self.store.room(room_id)["engine"] = saved
-                await self._async_act(room_id, decision, now)
+                if (again := await self._async_act(room_id, decision, now)) is not None:
+                    recheck[room_id] = again
             self.store.schedule_save()
         for room_id in rooms:
             if (decision := self.decisions.get(room_id)) is not None:
-                self._schedule_check(room_id, decision.next_check, now)
+                times = [t for t in (decision.next_check, recheck.get(room_id)) if t is not None]
+                self._schedule_check(room_id, min(times) if times else None, now)
         self._publish()
 
     def _decide_room(self, room_id: str, snap: Snapshot, now: datetime, mode: str, price: str | None,
@@ -467,11 +509,30 @@ class HeatHabitsRuntime:
         return decision, engine.to_dict()
 
     def paused(self) -> bool:
-        """Auto may not write anywhere right now (HH-37: Pause Auto, "Pause Auto while…")."""
-        return False
+        """Auto may not write anywhere right now (Pause Auto, "Pause Auto while…" and its grace)."""
+        return self.writer.paused()
 
-    async def _async_act(self, room_id: str, decision: Decision, now: datetime) -> None:
-        """Carry out a decision (HH-37 writes; until then nothing is ever written)."""
+    async def _async_act(self, room_id: str, decision: Decision, now: datetime) -> datetime | None:
+        """Carry out a decision: a write only after the writer's re-check (HH-37). Returns an
+        earlier time to check again (a grace period ending), if any."""
+        return await self.writer.async_act(room_id, decision, now)
+
+    @callback
+    def schedule_all(self, when: datetime) -> None:
+        """Decide again for every Auto room at ``when`` (a grace period ends)."""
+        now = dt_util.utcnow()
+        for room_id in self.rooms:
+            if self.mode(room_id) == MODE_AUTO:
+                self._schedule_check(room_id, when, now)
+
+    @callback
+    def notify(self) -> None:
+        """Something the page shows changed (a pause, a failure)."""
+        self._publish()
+
+    def log_write(self, room: RoomConfig, text: str, context: Context) -> None:
+        for listener in self.write_listeners:
+            listener(room, text, context)
 
     @callback
     def _schedule_check(self, room_id: str, when: datetime | None, now: datetime) -> None:

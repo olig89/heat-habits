@@ -32,7 +32,7 @@ from .core.snapshot import Snapshot
 from .quarters import ATTR_SEP, ClimateQuarters, Quarters, climate_rows, downsample, key_for
 
 STORAGE_VERSION = 1
-STORAGE_MINOR_VERSION = 2  # 1.2 adds "sun" (HH-18b)
+STORAGE_MINOR_VERSION = 3  # 1.2 adds "sun" (HH-18b), 1.3 "hub" (HH-37: Pause Auto)
 KEEP = timedelta(days=90)
 SAVE_DELAY = 60.0  # seconds; saves are debounced
 
@@ -58,6 +58,7 @@ class HabitsData:
     climate: dict[str, ClimateQuarters] = field(default_factory=dict)
     saved_through: datetime | None = None
     sun: dict[str, Any] | None = None
+    hub: dict[str, Any] = field(default_factory=dict)  # hub-wide state, e.g. {"pause_auto": True}
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -66,6 +67,7 @@ class HabitsData:
             "climate": {k: c.to_dict() for k, c in self.climate.items()},
             "saved_through": self.saved_through.isoformat() if self.saved_through else None,
             "sun": self.sun,
+            "hub": self.hub,
         }
 
     @classmethod
@@ -78,6 +80,7 @@ class HabitsData:
             climate={k: ClimateQuarters.from_dict(v) for k, v in data.get("climate", {}).items()},
             saved_through=datetime.fromisoformat(through) if through else None,
             sun=data.get("sun"),
+            hub=dict(data.get("hub") or {}),
         )
 
 

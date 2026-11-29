@@ -151,7 +151,8 @@ async def test_options_limits(hass: HomeAssistant, hub: MockConfigEntry) -> None
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {"clamp_min": 17, "clamp_max": 24, "step": 0.1, "open_meteo": False})
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert dict(hub.options) == {"clamp_min": 17.0, "clamp_max": 24.0, "step": 0.1, "open_meteo": False}
+    assert dict(hub.options) == {"clamp_min": 17.0, "clamp_max": 24.0, "step": 0.1, "open_meteo": False,
+                                 "pause_while_entity": None, "pause_while_states": []}
 
 
 # --- rooms -----------------------------------------------------------------------------------
