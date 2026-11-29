@@ -273,7 +273,7 @@ def windows_from_data(data: Mapping[str, Any]) -> list[dict[str, str]]:
     """Stored room data's window walls as form rows. A room from before HH-23 (``facade`` +
     ``glass``, no ``windows``) becomes one row."""
     rows = [{"direction": d, "glass": g} for d, g in data.get(CONF_WINDOWS) or ()]
-    if not rows and data.get(CONF_FACADE) is not None:
+    if CONF_WINDOWS not in data and data.get(CONF_FACADE) is not None:  # saved before HH-23 only
         rows = [{"direction": _facade_key(data[CONF_FACADE]),
                  "glass": data.get(CONF_GLASS) or GlassAmount.MEDIUM.value}]
     return rows
@@ -282,7 +282,7 @@ def windows_from_data(data: Mapping[str, Any]) -> list[dict[str, str]]:
 def migrate_room_windows(data: Mapping[str, Any]) -> dict[str, Any] | None:
     """A room from before HH-23 with its facade + glass as one window wall, or None if there is
     nothing to move."""
-    if data.get(CONF_WINDOWS) or data.get(CONF_FACADE) is None:
+    if CONF_WINDOWS in data or data.get(CONF_FACADE) is None:  # an explicit [] stays empty
         return None
     rows = windows_from_data(data)
     return {**data, CONF_WINDOWS: [[r["direction"], r["glass"]] for r in rows], CONF_FACADE: None,

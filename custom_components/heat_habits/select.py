@@ -15,7 +15,7 @@ from .runtime import MODES, HeatHabitsRuntime
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry,
                             async_add_entities: AddConfigEntryEntitiesCallback) -> None:
-    add_room_entities(entry, async_add_entities, lambda runtime, room: [ModeSelect(runtime, room)])
+    add_room_entities(entry, async_add_entities, "select", lambda runtime, room: [ModeSelect(runtime, room)])
 
 
 class ModeSelect(RoomEntity, SelectEntity):

@@ -15,7 +15,7 @@ from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
-from .const import APPLIANCE_PLATFORMS, APPLIANCE_WORDS, FLOOR_WORDS
+from .const import APPLIANCE_DEVICE_WORDS, APPLIANCE_PLATFORMS, APPLIANCE_WORDS, FLOOR_WORDS, SETPOINT_WORDS
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +76,19 @@ def _names(hass: HomeAssistant, entry: er.RegistryEntry) -> str:
     return " ".join(parts).lower().replace("_", " ").replace(".", " ")
 
 
+def _device_text(hass: HomeAssistant, entry: er.RegistryEntry) -> str:
+    """The entity's device: names, model and maker, lower case ("" without a device)."""
+    if not entry.device_id or (device := dr.async_get(hass).async_get(entry.device_id)) is None:
+        return ""
+    return " ".join(x or "" for x in (device.name_by_user, device.name, device.model,
+                                      device.manufacturer)).lower()
+
+
+def _is_setpoint(entry: er.RegistryEntry, names: str) -> bool:
+    raw = f"{entry.entity_id} {entry.name or ''} {entry.original_name or ''}".lower()
+    return any(w in raw for w in SETPOINT_WORDS) or _has_word(names, ("target", "setpoint"))
+
+
 def _has_word(text: str, words: tuple[str, ...]) -> bool:
     tokens = set(text.split())
     return any(w in tokens for w in words)
@@ -86,8 +99,10 @@ def temperature_sensors(hass: HomeAssistant, area_id: str, *, climates: list[str
                         exclude: tuple[str, ...] = ()) -> AreaSensors:
     """Temperature sensors (device class temperature, state class measurement) in the area.
 
-    Unticked: appliances (by integration, or a word like oven/fridge/flow in the name), sensors on
-    a thermostat's own device (they repeat its reading), and ``exclude`` (the hub's sensors).
+    Unticked: appliances (by integration, a word like oven/fridge/flow in the name, or a device
+    whose name, model or maker says kettle, oven, fridge, coffee…), set temperatures (target,
+    setpoint), sensors on a thermostat's own device (they repeat its reading), and ``exclude``
+    (the hub's sensors).
     Floor-named sensors are kept apart as floor probe candidates.
     """
     ent_reg = er.async_get(hass)
@@ -102,7 +117,10 @@ def temperature_sensors(hass: HomeAssistant, area_id: str, *, climates: list[str
         if not _is_measurement(hass, entry):
             continue
         names = _names(hass, entry)
-        if _has_word(names, FLOOR_WORDS):
+        device = _device_text(hass, entry)
+        if _is_setpoint(entry, names) or any(w in device for w in APPLIANCE_DEVICE_WORDS):
+            unticked.append(entry.entity_id)
+        elif _has_word(names, FLOOR_WORDS):
             floor.append(entry.entity_id)
         elif (entry.entity_id in exclude or entry.platform in APPLIANCE_PLATFORMS
               or entry.device_id in climate_devices

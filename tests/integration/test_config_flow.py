@@ -6,6 +6,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+import voluptuous as vol
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from homeassistant import config_entries
@@ -316,3 +317,54 @@ async def test_old_rooms_get_their_facade_as_a_window_wall(hass: HomeAssistant, 
     # The reconfigure form shows the wall.
     result = await entry.start_subentry_reconfigure_flow(hass, old.subentry_id)
     assert _suggested(result, "windows") == [{"direction": "sw", "glass": "high"}]
+
+
+async def test_appliances_and_set_temperatures_are_not_pre_ticked(hass: HomeAssistant, hub: MockConfigEntry) -> None:
+    """HH-25: a smart kettle's current and target temperatures, a coffee machine, and a set
+    temperature are left unticked; the kitchen's own thermometer is ticked."""
+    other = MockConfigEntry(domain="test")
+    other.add_to_hass(hass)
+    kitchen = ar.async_get(hass).async_create("Kitchen").id
+    devices = dr.async_get(hass)
+
+    def device(ident: str, **info) -> str:
+        d = devices.async_get_or_create(config_entry_id=other.entry_id, identifiers={("test", ident)}, **info)
+        devices.async_update_device(d.id, area_id=kitchen)
+        return d.id
+
+    thermo = device("thermo", name="Kitchen thermostat")
+    climate = er.async_get(hass).async_get_or_create("climate", "test", "k", suggested_object_id="kitchen",
+                                                     device_id=thermo).entity_id
+    hass.states.async_set(climate, "heat", {"current_temperature": 20.0, "temperature": 20.0})
+    kettle = device("kettle", name="Stagg EKG", manufacturer="Fellow", model="EKG Pro")
+    brewer = device("brewer", name="Morning", model="SmartCoffeemaker 2")
+    own = _sensor(hass, "kitchen_air", name="Kitchen air", area=kitchen)
+    unwanted = [
+        _sensor(hass, "stagg_ekg_current_temperature", name="Current temperature", device_id=kettle),
+        _sensor(hass, "stagg_ekg_target_temperature", name="Target temperature", device_id=kettle),
+        _sensor(hass, "morning_temperature", name="Temperature", device_id=brewer),
+        _sensor(hass, "kitchen_setpoint", name="Kitchen setpoint", area=kitchen),
+    ]
+    result = await _start_room(hass, hub)
+    result = await hass.config_entries.subentries.async_configure(result["flow_id"], {"area": kitchen})
+    assert _suggested(result, "temperature_sources") == [own]
+    for entity_id in unwanted:
+        assert entity_id not in _suggested(result, "temperature_sources")
+
+
+async def test_explicit_empty_windows_stay_empty(hass: HomeAssistant, house) -> None:
+    """HH-25: only a room without a windows key (saved before HH-23) takes its facade as a wall."""
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="Heat Habits", data=dict(HUB), version=1, minor_version=1,
+        options={"clamp_min": 16.0, "clamp_max": 26.0, "step": 0.5, "open_meteo": False},
+        subentries_data=[ConfigSubentryData(
+            data={"room_id": "none", "name": "None", "climate": house["climate"], "windows": [],
+                  "facade": 180.0, "glass": "high"},
+            subentry_type=SUBENTRY_ROOM, title="None", unique_id="none")])
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    (sub,) = entry.subentries.values()
+    assert sub.data["windows"] == []
+    result = await entry.start_subentry_reconfigure_flow(hass, sub.subentry_id)
+    assert _suggested(result, "windows") in (None, [], vol.UNDEFINED)  # no rows shown
