@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -227,3 +228,60 @@ def test_report_direction_is_bounded_by_the_preference_then():
     targets = report_targets(report, now=local(1, 8), tz=TZ, occupied=None, feels_like_at=lambda t: 21.0,
                              preferred_at=lambda t: 21.2)
     assert [x for _, x, _ in targets] == [21.5, 21.5]
+
+
+def test_report_moves_a_slot_by_at_most_the_step():
+    # HH-17: the felt feels-like was well above the preference (sun, a warm floor): +0.5 at most.
+    report = ComfortReport(room_id="room", feeling=Feeling.TOO_COLD, start=local(1, 7), end=local(1, 8),
+                           made_at=local(1, 8))
+    targets = report_targets(report, now=local(1, 8), tz=TZ, occupied=None, feels_like_at=lambda t: 26.1,
+                             preferred_at=lambda t: 25.0)
+    assert [x for _, x, _ in targets] == [25.5, 25.5]
+    ok = replace(report, feeling=Feeling.JUST_RIGHT)
+    targets = report_targets(ok, now=local(1, 8), tz=TZ, occupied=None, feels_like_at=lambda t: 23.0,
+                             preferred_at=lambda t: 22.0)
+    assert [x for _, x, _ in targets] == [22.5, 22.5]
+
+
+def test_sparse_occupancy_falls_back_to_daytime():
+    # One occupied half-hour in a 3-day stretch says nothing about when the room is used.
+    occupied = make_series([(local(2, 0), 0.0), (local(4, 13, 40), 1.0), (local(4, 14, 5), 0.0)], local(7, 0))
+    report = ComfortReport(room_id="room", feeling=Feeling.TOO_COLD, start=local(2, 0), end=local(5, 0),
+                           made_at=local(5, 0))
+    targets = report_targets(report, now=local(5, 0), tz=TZ, occupied=occupied, feels_like_at=lambda t: 21.0)
+    assert {t.astimezone(TZ).hour for t, _, _ in targets} == set(range(7, 22))
+
+
+def test_occupied_times_of_day_cover_every_day_type_the_stretch_touches():
+    # Occupied 07:00-09:00 on weekdays only; the stretch runs Thu 00:00 to Sat 12:00.
+    occupied = make_series([(local(d, h), v) for d in range(3, 5) for h, v in ((0, 0.0), (7, 1.0), (9, 0.0))],
+                           local(7, 0))
+    report = ComfortReport(room_id="room", feeling=Feeling.TOO_COLD, start=local(3, 0), end=local(5, 12),
+                           made_at=local(5, 12))
+    targets = report_targets(report, now=local(5, 12), tz=TZ, occupied=occupied, feels_like_at=lambda t: 21.0)
+    slots = {slot_of(t, TZ) for t, _, _ in targets}
+    assert slots == {Slot(day_type=d, index=i) for d in DayType for i in range(14, 18)}
+    by_slot: dict = {}
+    for t, _, w in targets:
+        by_slot[slot_of(t, TZ)] = by_slot.get(slot_of(t, TZ), 0) + w
+    assert all(w == pytest.approx(1.0) for w in by_slot.values())
+
+
+def test_saturday_evening_after_a_report_made_saturday_afternoon():
+    report = ComfortReport(room_id="room", feeling=Feeling.TOO_COLD, start=local(2, 0), end=local(5, 14),
+                           made_at=local(5, 14))
+    targets = report_targets(report, now=local(5, 14), tz=TZ, occupied=None, feels_like_at=lambda t: 21.0)
+    weekend = {slot_of(t, TZ).index for t, _, _ in targets if slot_of(t, TZ).day_type is DayType.WEEKEND}
+    assert weekend == set(range(14, 44))  # 07:00-22:00, the evening included
+    assert all(t < local(5, 14) for t, _, _ in targets)
+
+
+def test_report_slots_step_through_dst_in_utc():
+    tz = ZoneInfo("Europe/Berlin")
+    start = datetime(2026, 10, 24, 0, 0, tzinfo=tz)  # clocks go back on Sun 25 Oct
+    report = ComfortReport(room_id="room", feeling=Feeling.TOO_COLD, start=start,
+                           end=datetime(2026, 10, 26, 0, 0, tzinfo=tz), made_at=datetime(2026, 10, 26, 0, 0, tzinfo=tz))
+    targets = report_targets(report, now=report.made_at, tz=tz, occupied=None, feels_like_at=lambda t: 21.0)
+    hours = [t.astimezone(tz).strftime("%a %H:%M") for t, _, _ in targets]
+    assert len(hours) == 60 and len(set(hours)) == 60
+    assert hours[0] == "Sat 07:00" and hours[-1] == "Sun 21:30"

@@ -16,16 +16,17 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from datetime import datetime, timedelta, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo
 
 from .series import align, mean
 from .slots import slot_of, zone
-from .types import ChangeSource, ComfortReport, Conditions, Feeling, Lesson, Series, SetpointChange
+from .types import ChangeSource, ComfortReport, Conditions, DayType, Feeling, Lesson, Series, SetpointChange, Slot
 
 FIDDLE_WINDOW = timedelta(minutes=20)
 UNKNOWN_WEIGHT = 0.5
 REPORT_STEP = 0.5                     # K of feels-like a too cold / too warm report asks for
 REPORT_HOURS = (7, 22)                # local hours a report covers when occupancy is unknown
+MIN_OCCUPIED_SLOTS = 4                # times of day occupancy must mark before it picks a report's slots
 SLOT = timedelta(minutes=30)
 _COUNTED = {ChangeSource.APP, ChangeSource.WALL, ChangeSource.UNKNOWN}
 _TINY = timedelta(microseconds=1)
@@ -107,55 +108,91 @@ def report_targets(report: ComfortReport, *, now: datetime, tz: str | tzinfo, oc
                    ) -> list[tuple[datetime, float, float]]:
     """(slot time, feels-like target, weight) for each slot a report covers.
 
-    The target is the feels-like felt then ± ``REPORT_STEP`` (just right: no
-    step, but it confirms the slot). The slots are those the room was
-    occupied in (the occupancy series, when it has data for the stretch),
-    else the 07:00-22:00 slots; a "now" report covers the slot it was made
-    in. Weights: the report weighs like one manual change in each slot of the
-    day (slots on several days of the same day type share that weight).
-    Nothing before ``report.made_at``: a report takes effect when it is made.
+    **Which slots.** A "now" report covers the slot it was made in. A
+    stretch covers, on each day type it touches, the times of day the room
+    was occupied during the stretch (the occupancy series), or else
+    07:00-22:00. Occupancy decides only when it marks at least
+    ``MIN_OCCUPIED_SLOTS`` times of day: a sensor that rarely triggers says
+    little about when the room is used. A time of day the stretch didn't
+    reach on a day type it touches (a report made Saturday 14:00 and
+    Saturday evening) takes the feels-like felt at that time of day on the
+    stretch's latest day that had it.
 
-    ``preferred_at(t)`` (the preference in effect then, when the caller has
-    one) bounds the direction: "too cold" never asks for less than was
-    already preferred (the room may still have been warming up), "too warm"
-    never for more.
+    **Targets.** The feels-like felt then ± ``REPORT_STEP`` (just right: no
+    step, but it confirms the slot). ``preferred_at(t)`` (the preference in
+    effect, when the caller has one) bounds it: a report moves a slot by at
+    most the step from that preference, and "too cold" never asks for less
+    than it (the room may still have been warming up), "too warm" never for
+    more.
+
+    **Weights.** Like one manual change in each slot of the day (several days
+    of the same day type share it). Nothing before ``report.made_at``: a
+    report takes effect when it is made.
     """
     if now < report.made_at:
         return []
     z = zone(tz)
     start, end = report_stretch(report)
-    end = min(end, report.made_at)
+    # Step in UTC: adding 30 minutes to a zoneinfo-local time steps the wall clock across DST.
+    start, made = start.astimezone(UTC), report.made_at.astimezone(UTC)
+    end = min(end.astimezone(UTC), made)
     is_now = report.start is None and report.end is None
-    use_occ = (occupied is not None and not is_now
-               and mean(occupied, start, end) is not None)
     times = []
     t = _floor_slot(start)
     while t < end:
-        local = t.astimezone(z)
-        if is_now:
-            ok = True
-        elif use_occ:
-            ok = (mean(occupied, max(t, start), min(t + SLOT, end)) or 0.0) > 0
-        else:
-            ok = REPORT_HOURS[0] <= local.hour < REPORT_HOURS[1]
-        if ok:
-            times.append(t)
+        times.append(t)
         t += SLOT
-    felt = []
-    for t in times:
-        probe = min(t + SLOT / 2, report.made_at - _TINY)
-        f = feels_like_at(max(probe, t))
-        if f is not None:
-            felt.append((t, f))
-    per_slot = Counter(slot_of(t, z) for t, _ in felt)
+
+    def felt_at(t: datetime) -> float | None:
+        return feels_like_at(max(min(t + SLOT / 2, made - _TINY), t))
+
+    items: list[tuple[datetime, float]] = []  # (a time in the slot, felt then)
+    if is_now:
+        items = [(t, f) for t in times if (f := felt_at(t)) is not None]
+    else:
+        hours = set(range(REPORT_HOURS[0] * 2, REPORT_HOURS[1] * 2))
+        if occupied is not None:
+            occ = {slot_of(t, z).index for t in times
+                   if (mean(occupied, max(t, start), min(t + SLOT, end)) or 0.0) > 0}
+            if len(occ) >= MIN_OCCUPIED_SLOTS:
+                hours = occ
+        latest: dict[int, float] = {}
+        for t in times:
+            i = slot_of(t, z).index
+            if i in hours and (f := felt_at(t)) is not None:
+                items.append((t, f))
+                latest[i] = f
+        covered = {slot_of(t, z) for t, _ in items}
+        for d in sorted({slot_of(t, z).day_type for t in times}):
+            for i in sorted(hours):
+                if Slot(day_type=d, index=i) not in covered and i in latest:
+                    t = _slot_time_before(d, i, end, z)
+                    if t is not None:
+                        items.append((t, latest[i]))
+
+    per_slot = Counter(slot_of(t, z) for t, _ in items)
     step = _STEP[report.feeling]
     out = []
-    for t, f in felt:
+    for t, f in items:
         target = f + step
         p = preferred_at(t) if preferred_at is not None else None
-        if p is not None and report.feeling is Feeling.TOO_COLD:
-            target = max(target, p)
-        elif p is not None and report.feeling is Feeling.TOO_WARM:
-            target = min(target, p)
+        if p is not None:
+            lo, hi = p - REPORT_STEP, p + REPORT_STEP
+            if report.feeling is Feeling.TOO_COLD:
+                lo = p
+            elif report.feeling is Feeling.TOO_WARM:
+                hi = p
+            target = min(max(target, lo), hi)
         out.append((t, round(target, 3), 1.0 / per_slot[slot_of(t, z)]))
-    return out
+    return sorted(out)
+
+
+def _slot_time_before(day_type: DayType, index: int, before: datetime, z: tzinfo) -> datetime | None:
+    """The latest time in slot (day_type, index) before ``before``, within a week (UTC)."""
+    day = before.astimezone(z).date()
+    for back in range(8):
+        d = day - timedelta(days=back)
+        t = datetime(d.year, d.month, d.day, index // 2, 30 * (index % 2), tzinfo=z).astimezone(UTC)
+        if t < before and slot_of(t, z) == Slot(day_type=day_type, index=index):
+            return t
+    return None

@@ -225,10 +225,12 @@ def report_targets(report: ComfortReport, *, now: datetime, tz: str | tzinfo,
                    ) -> list[tuple[datetime, float, float]]
     """(slot time, feels-like target, weight) per slot the report covers: the feels-like
     felt then ±0.5 K (just right: 0, confirming the slot), weighted like one manual change
-    in each slot of the day (days of the same day type share it), over occupied slots or
-    else 07:00-22:00 ("now": the slot it was made in). Nothing before report.made_at.
-    preferred_at bounds the direction: too cold never below the preference then, too warm
-    never above."""
+    in each slot of the day (days of the same day type share it). Slots: on each day type
+    the stretch touches, the times of day occupancy marked in the stretch (when it marks at
+    least 4), else 07:00-22:00; times the stretch didn't reach on such a day type take the
+    latest felt value at that time of day ("now": the slot it was made in). Nothing before
+    report.made_at. preferred_at bounds it: at most ±0.5 K from the preference then, too
+    cold never below it, too warm never above (HH-17)."""
 
 def link_held(lessons, tz) -> list[Lesson]   # held_until recomputed over all lessons
 def counts(change) -> bool                   # app/wall/unknown and not after_restart
