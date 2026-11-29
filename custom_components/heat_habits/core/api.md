@@ -155,8 +155,13 @@ def sources(room: RoomConfig) -> tuple[str, ...]
     """Temperature source ids: room.climate first (its current_temperature) unless
     room.thermostat_sensor is FLOOR, then room.temperature_sources."""
 
-def readings_at(t: datetime, room: RoomConfig, history: RoomHistory) -> dict[str, float | None]
-    """Each source's value at t (the thermostat's under room.climate)."""
+def readings_at(t: datetime, room: RoomConfig, history: RoomHistory, *,
+                series: Mapping[str, Series] | None = None) -> dict[str, float | None]
+    """Each source's value at t (the thermostat's under room.climate). series =
+    source_series(room, history) when the caller has it."""
+
+def reference(room) -> str | None; def source_series(room, history) -> dict[str, Series]
+def sun_at(t, room, hub, history) -> float; def cloud_at(t, hub, history) -> float | None
 
 def learn_biases(room: RoomConfig, hub: HubConfig, history: RoomHistory, *, now: datetime,
                  prior: Mapping[str, SensorBias] | None = None) -> dict[str, SensorBias]
@@ -175,7 +180,8 @@ def blend(readings: Mapping[str, float | None], biases: Mapping[str, SensorBias]
 
 ```python
 def conditions_at(t: datetime, *, room: RoomConfig, hub: HubConfig, history: RoomHistory,
-                  t_room: float | None) -> Conditions
+                  t_room: float | None, heating: Series | None = None,
+                  thermostat: Series | None = None) -> Conditions   # prebuilt series, optional
 ```
 
 Fills `Conditions` from the history at `t`: `t_out` (hub outdoor), `cloud`
@@ -214,10 +220,18 @@ def lessons_from_changes(changes: Sequence[SetpointChange], *, room_id: str, now
 
 def report_targets(report: ComfortReport, *, now: datetime, tz: str | tzinfo,
                    occupied: Series | None,
-                   feels_like_at: Callable[[datetime], float | None]) -> list[tuple[datetime, float, float]]
+                   feels_like_at: Callable[[datetime], float | None],
+                   preferred_at: Callable[[datetime], float | None] | None = None
+                   ) -> list[tuple[datetime, float, float]]
     """(slot time, feels-like target, weight) per slot the report covers: the feels-like
-    felt then ±0.5 K (just right: 0, confirming the slot), in total weighted like one
-    manual change, over occupied slots or else 07:00-22:00. Nothing before report.made_at."""
+    felt then ±0.5 K (just right: 0, confirming the slot), weighted like one manual change
+    in each slot of the day (days of the same day type share it), over occupied slots or
+    else 07:00-22:00 ("now": the slot it was made in). Nothing before report.made_at.
+    preferred_at bounds the direction: too cold never below the preference then, too warm
+    never above."""
+
+def link_held(lessons, tz) -> list[Lesson]   # held_until recomputed over all lessons
+def counts(change) -> bool                   # app/wall/unknown and not after_restart
 ```
 
 ### `core/preferences.py` (HH-06), lane A internal
@@ -236,9 +250,12 @@ def fit_preferences(lessons: Sequence[Lesson], report_targets: Sequence[tuple[da
 def preferred(prefs: Preferences, slot: Slot) -> tuple[float, float, int]
     """(preferred feels-like, confidence 0..1, lessons behind it)."""
 
-def frozen_default(feels_like_then: float) -> dict[Slot, float]
+def frozen_default(feels_like_then: float | Mapping[Slot, float]) -> dict[Slot, float]
     """Before any lesson: every slot = the feels-like when the current setpoint was last set
-    (or at the start of the bootstrap). Stored by the engine, never recomputed hourly."""
+    (or at the start of the bootstrap). A mapping gives it per slot (a thermostat on a
+    schedule; missing slots get its median). Stored by the engine, never recomputed hourly."""
+
+def spread(lesson, tz) -> list[tuple[datetime, float]]   # slots a lesson weighs in, with factors
 ```
 
 ### `core/suggest.py` (HH-07), lane A internal
@@ -247,12 +264,14 @@ def frozen_default(feels_like_then: float) -> dict[Slot, float]
 def suggest(*, now: datetime, room: RoomConfig, slot: Slot, preferred_feels_like: float,
             confidence: float, lesson_count: int, feels_like: FeelsLike, blend: BlendResult,
             heating_effect: HeatingEffect = HeatingEffect.UNKNOWN,
-            lessons: Sequence[Lesson] = (), conditions: Conditions | None = None) -> Suggestion
+            lessons: Sequence[Lesson] = (), conditions: Conditions | None = None,
+            reports: Sequence[ComfortReport] = (), tz: str = "UTC",
+            beyond_reach: bool = False) -> Suggestion
     """setpoint = preferred_feels_like - feels_like.correction + blend.thermostat_sensor_bias,
     clamped to room.clamp_min..clamp_max, rounded to room.step; ordered reasons and the
     one-line explanation; a reason when heating_effect is NONE."""
 
-def agreement(changes: Sequence[SetpointChange], suggestions: Sequence[Suggestion], *, now: datetime,
+def agreement(changes: Sequence[SetpointChange], suggestions: Sequence[Suggestion | tuple[datetime, float]], *, now: datetime,
               step: float, window: timedelta = timedelta(days=14), min_n: int = 10) -> tuple[float | None, int]
     """Share of app/wall changes in the window whose new setpoint is within step/2 of the
     suggestion in effect 1 minute before; (None, n) while n < min_n."""
@@ -296,6 +315,10 @@ class RoomEngine:
     def biases(self) -> Mapping[str, SensorBias]: ...
     @property
     def last_state(self) -> RoomState | None: ...
+    @property
+    def preferences(self) -> Preferences | None: ...  # added in HH-08 (diagnostics)
+    @property
+    def default(self) -> Mapping[Slot, float] | None: ...  # the frozen default (HH-08)
 
     def to_dict(self) -> dict[str, Any]: ...          # JSON-safe, includes STORAGE_VERSION
     @classmethod

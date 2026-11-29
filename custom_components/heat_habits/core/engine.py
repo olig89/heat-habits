@@ -1,0 +1,493 @@
+"""``RoomEngine``: one room's learning state, driven hourly and nightly.
+
+The HA runtime (lane C) and the replay tool drive the same engine; neither
+has logic of its own. Each call takes a ``RoomHistory`` and a ``now`` and
+reads nothing at or after ``now`` for learning (the current state, at
+``now``, is what an hourly step shows).
+
+- ``hourly_step``: learn settled setpoint changes (once each, behind a
+  watermark), apply comfort reports made by now, then blend, feels-like,
+  suggestion, heating check, time to temperature and agreement.
+- ``nightly_refit``: sensor biases, the thermal fit and preferences from the
+  history before now. On a new engine this is the bootstrap.
+
+Sun roles (see ``core/api.md``): the blend uses sun on the façade as role 3
+(sensor bias), the thermal rows as role 2 (sun heating the room), and
+feels-like as role 1 (sun on people). They are the same geometric quantity
+(``sun_on_facade``, cloud-scaled) feeding three different terms.
+"""
+
+from __future__ import annotations
+
+import statistics
+from collections.abc import Mapping
+from dataclasses import replace
+from datetime import datetime, timedelta
+from functools import cached_property
+from typing import Any
+
+from .blend import blend, learn_biases, readings_at, source_series, sources, sun_at
+from .comfort import feels_like
+from .conditions import conditions_at
+from .lessons import lessons_from_changes, link_held, report_targets
+from .preferences import Preferences, fit_preferences, frozen_default, preferred
+from .series import (
+    DAY,
+    QUARTER,
+    align,
+    climate_series,
+    heating_series,
+    resample,
+    setpoint_changes,
+    value_at,
+)
+from .slots import SLOTS_PER_DAY, slot_of, zone
+from .suggest import agreement, suggest
+from .thermal import fit_thermal, heat_up_rate, predict, time_to_temperature
+from .types import (
+    BlendResult,
+    ComfortReport,
+    Conditions,
+    DayType,
+    FeelsLike,
+    HeatingEffect,
+    HubConfig,
+    Lesson,
+    Reason,
+    RoomConfig,
+    RoomHistory,
+    RoomState,
+    SensorBias,
+    Series,
+    SetpointChange,
+    Slot,
+    ThermalFit,
+    ThermalRow,
+)
+
+LESSON_KEEP = timedelta(days=365)
+SUGGESTION_KEEP = timedelta(days=15)
+THERMAL_WINDOW = timedelta(days=90)
+DEFAULT_LOOKBACK = 14            # days searched back for each slot's setpoint (frozen default)
+EXPECTED_WINDOW = timedelta(hours=4)
+SUN_SENSOR_NOTE = 0.5            # K at full sun: the only sensor is "often in sun"
+_EFFECTIVE = (HeatingEffect.WORKS, HeatingEffect.WEAK)
+
+
+class _View:
+    """One history, with the series the engine reads built once."""
+
+    def __init__(self, room: RoomConfig, history: RoomHistory) -> None:
+        self.room = room
+        self.history = history
+
+    @cached_property
+    def src(self) -> dict[str, Series]:
+        return source_series(self.room, self.history)
+
+    @cached_property
+    def heating(self) -> Series:
+        return heating_series(self.room, self.history)
+
+    @cached_property
+    def thermostat(self) -> Series:
+        return climate_series(self.history.climate, "current_temperature", self.history.end)
+
+    @cached_property
+    def setpoint(self) -> Series:
+        return climate_series(self.history.climate, "setpoint", self.history.end)
+
+    @cached_property
+    def changes(self) -> list[SetpointChange]:
+        return setpoint_changes(self.history.climate)
+
+    def series(self, entity_id: str | None) -> Series | None:
+        return self.history.series.get(entity_id) if entity_id else None
+
+
+def _report_key(r: ComfortReport) -> str:
+    return "|".join((r.made_at.isoformat(), r.feeling.value, r.start.isoformat() if r.start else "",
+                     r.end.isoformat() if r.end else "", r.user_id or ""))
+
+
+class RoomEngine:
+    """One room's learning state. Only this class holds state; the models are pure."""
+
+    STORAGE_VERSION = 1
+
+    def __init__(self, room: RoomConfig, hub: HubConfig) -> None:
+        self._room = room
+        self._hub = hub
+        self._biases: dict[str, SensorBias] = {}
+        self._fit: ThermalFit | None = None
+        self._prefs: Preferences | None = None
+        self._default: dict[Slot, float] | None = None
+        self._lessons: list[Lesson] = []
+        self._reports: list[ComfortReport] = []
+        self._targets: dict[str, list[tuple[datetime, float, float]]] = {}
+        self._watermark: datetime | None = None
+        self._skip_until: datetime | None = None
+        self._suggestions: list[tuple[datetime, float]] = []
+        self._last_state: RoomState | None = None
+        self._last_new: tuple[datetime, tuple[Lesson, ...]] | None = None
+        self._dirty = True
+
+    # --- properties ----------------------------------------------------------------------
+
+    @property
+    def room(self) -> RoomConfig:
+        return self._room
+
+    @property
+    def lessons(self) -> tuple[Lesson, ...]:
+        return tuple(self._lessons)
+
+    @property
+    def reports(self) -> tuple[ComfortReport, ...]:
+        return tuple(self._reports)
+
+    @property
+    def fit(self) -> ThermalFit | None:
+        return self._fit
+
+    @property
+    def biases(self) -> Mapping[str, SensorBias]:
+        return dict(self._biases)
+
+    @property
+    def last_state(self) -> RoomState | None:
+        return self._last_state
+
+    @property
+    def preferences(self) -> Preferences | None:
+        return self._prefs
+
+    @property
+    def default(self) -> Mapping[Slot, float] | None:
+        return None if self._default is None else dict(self._default)
+
+    # --- moments -------------------------------------------------------------------------
+
+    def _blend(self, view: _View, t: datetime, *, expected: float | None = None) -> BlendResult:
+        readings = readings_at(t, self._room, view.history, series=view.src)
+        return blend(readings, self._biases, room=self._room,
+                     sun_on_facade=sun_at(t, self._room, self._hub, view.history),  # role 3
+                     expected_temp=expected)
+
+    def _moment(self, view: _View, t: datetime, *, expected: float | None = None
+                ) -> tuple[BlendResult, Conditions, FeelsLike | None]:
+        b = self._blend(view, t, expected=expected)
+        c = conditions_at(t, room=self._room, hub=self._hub, history=view.history, t_room=b.t_room,
+                          heating=view.heating, thermostat=view.thermostat)
+        return b, c, feels_like(c, self._room)
+
+    def _feels_like_of(self, view: _View):
+        def of(t: datetime, setpoint: float) -> tuple[float, Conditions | None]:
+            b, c, f = self._moment(view, t)
+            if f is None:
+                return setpoint, c
+            return setpoint + f.correction - b.thermostat_sensor_bias, c
+        return of
+
+    def _feels_like_at(self, view: _View):
+        def at(t: datetime) -> float | None:
+            f = self._moment(view, t)[2]
+            return None if f is None else f.value
+        return at
+
+    def _rows(self, view: _View, start: datetime, end: datetime) -> list[ThermalRow]:
+        """15-min thermal rows over ``[start, end)``: blended room temperature, duty, inputs."""
+        start = align(max(start, view.history.start), QUARTER)
+        if start < view.history.start:
+            start += QUARTER
+        end = align(end, QUARTER)
+        if end <= start:
+            return []
+        ids = sources(self._room)
+        cols = {e: resample(view.src[e], start, end, QUARTER, how="mean") for e in ids}
+        duty = resample(view.heating, start, end, QUARTER, how="duty")
+
+        def col(s: Series | None) -> list[float | None]:
+            return [v for _, v in resample(s, start, end, QUARTER, how="mean")] if s else [None] * len(duty)
+
+        t_out = col(view.series(self._hub.outdoor))
+        t_flow = col(view.series(self._hub.flow_temperature))
+        nbr_cols = [col(s) for s in view.history.neighbours.values()]
+        rows = []
+        for k, (t0, d) in enumerate(duty):
+            s = sun_at(t0 + QUARTER / 2, self._room, self._hub, view.history)
+            b = blend({e: cols[e][k][1] for e in ids}, self._biases, room=self._room, sun_on_facade=s)  # role 3
+            nb = [c[k] for c in nbr_cols if c[k] is not None]
+            rows.append(ThermalRow(start=t0, t_room=b.t_room, duty=d, t_out=t_out[k],
+                                   sun=s,  # role 2: sun heating the room's air and slab
+                                   t_flow=t_flow[k], t_neighbour=statistics.fmean(nb) if nb else None))
+        return rows
+
+    # --- learning ------------------------------------------------------------------------
+
+    def _learn(self, view: _View, now: datetime) -> tuple[Lesson, ...]:
+        wm = self._watermark
+        if self._skip_until is not None and (wm is None or self._skip_until > wm):
+            wm = self._skip_until
+        new_changes = [c for c in view.changes if wm is None or c.time > wm]
+        found, settled = lessons_from_changes(new_changes, room_id=self._room.room_id, now=now,
+                                              tz=self._hub.tz, feels_like_of=self._feels_like_of(view))
+        self._watermark = settled if wm is None else max(wm, settled)
+        known = {x.time for x in self._lessons}
+        found = [x for x in found if x.time not in known]
+        if found:
+            self._lessons = link_held(self._lessons + found, self._hub.tz)
+            self._dirty = True
+        cutoff = now - LESSON_KEEP
+        if self._lessons and self._lessons[0].time < cutoff:
+            self._lessons = [x for x in self._lessons if x.time >= cutoff]
+            self._dirty = True
+        mine = {x.time for x in found}
+        return tuple(x for x in self._lessons if x.time in mine)
+
+    def _apply_reports(self, view: _View, now: datetime) -> None:
+        for r in self._reports:
+            key = _report_key(r)
+            if key in self._targets or r.made_at > now:
+                continue
+            prefs = self._prefs
+            self._targets[key] = report_targets(
+                r, now=now, tz=self._hub.tz, occupied=view.series(self._room.occupancy),
+                feels_like_at=self._feels_like_at(view),
+                preferred_at=None if prefs is None else (
+                    lambda t, p=prefs: preferred(p, slot_of(t, self._hub.tz))[0]))
+            self._dirty = True
+
+    def _make_default(self, view: _View, now: datetime) -> dict[Slot, float]:
+        """Frozen default: per slot, what the setpoint in effect then felt like, at the conditions
+        when it was last set (sun on people left out: it comes and goes).
+
+        A setpoint set before the history starts is evaluated a day in, once the 24 h duty
+        behind the floor term is known.
+        """
+        z = zone(self._hub.tz)
+        h = view.history
+        earliest = min(h.start + DAY, now)
+        cache: dict[tuple[datetime, float], float | None] = {}
+
+        def value(t_set: datetime, sp: float) -> float | None:
+            t = min(max(t_set, earliest), now)
+            if (t, sp) not in cache:
+                b, c, _ = self._moment(view, t)
+                f = feels_like(replace(c, sun_on_facade=0.0), self._room)
+                cache[(t, sp)] = None if f is None else sp + f.correction - b.thermostat_sensor_bias
+            return cache[(t, sp)]
+
+        def set_at(t: datetime, sp: float) -> datetime:
+            last = h.start
+            for c in view.changes:
+                if c.time > t:
+                    break
+                if abs(c.new - sp) < 1e-6:
+                    last = c.time
+            return last
+
+        out: dict[Slot, float] = {}
+        today = now.astimezone(z).date()
+        for d in DayType:
+            for i in range(SLOTS_PER_DAY):
+                for back in range(DEFAULT_LOOKBACK + 1):
+                    day = today - timedelta(days=back)
+                    t = datetime(day.year, day.month, day.day, i // 2, 30 * (i % 2) + 15, tzinfo=z)
+                    if t >= now or slot_of(t, z) != Slot(day_type=d, index=i):
+                        continue
+                    if t < h.start:
+                        break
+                    sp = value_at(view.setpoint, t)
+                    if sp is None:
+                        continue
+                    v = value(set_at(t, sp), sp)
+                    if v is not None:
+                        out[Slot(day_type=d, index=i)] = round(v, 3)
+                    break
+        if not out:  # no setpoint known: what the room feels like now, without the sun
+            b, c, _ = self._moment(view, now)
+            f = feels_like(replace(c, sun_on_facade=0.0), self._room)
+            if f is not None:
+                return frozen_default(f.value)
+        return frozen_default(out)
+
+    def _refit_preferences(self, now: datetime) -> None:
+        targets = [x for ts in self._targets.values() for x in ts]
+        self._prefs = fit_preferences(self._lessons, targets, now=now, tz=self._hub.tz,
+                                      default=self._default or {})
+        self._dirty = False
+
+    # --- the two schedules ---------------------------------------------------------------
+
+    def hourly_step(self, now: datetime, history: RoomHistory) -> RoomState:
+        """Learn new settled changes, apply reports made by now, then blend, feels-like, suggestion,
+        heating check, time to temperature and agreement. Safe to call off the hour; the same
+        now and history give the same state."""
+        view = _View(self._room, history)
+        if self._last_new is not None and self._last_new[0] == now:
+            self._learn(view, now)
+            new = self._last_new[1]
+        else:
+            new = self._learn(view, now)
+            self._last_new = (now, new)
+        if self._default is None:
+            self._default = self._make_default(view, now)
+            self._dirty = True
+        if self._dirty or self._prefs is None:
+            self._refit_preferences(now)
+        self._apply_reports(view, now)  # bounded by the preferences in effect before it
+        if self._dirty:
+            self._refit_preferences(now)
+
+        expected = self._expected(view, now)
+        b, c, f = self._moment(view, now, expected=expected)
+        fit = self._fit
+        effect = fit.heating_effect if fit else HeatingEffect.UNKNOWN
+        notes = self._notes()
+        if f is None:
+            state = RoomState(time=now, room_id=self._room.room_id, conditions=c, blend=b,
+                              heating_effect=effect, lesson_count=len(self._lessons), new_lessons=new,
+                              reasons=notes + (Reason(code="no_temperature", text="no room temperature now"),))
+            self._last_state = state
+            return state
+
+        slot = slot_of(now, self._hub.tz)
+        pref, conf, count = preferred(self._prefs, slot)
+        args = dict(now=now, room=self._room, slot=slot, preferred_feels_like=pref, confidence=conf,
+                    lesson_count=count, feels_like=f, blend=b, heating_effect=effect, lessons=self._lessons,
+                    conditions=c, reports=self._reports, tz=self._hub.tz)
+        s = suggest(**args)
+
+        rate = ttt = None
+        if fit is not None and fit.reliable and effect in _EFFECTIVE:
+            lag = fit.lag or timedelta(0)
+            rows = self._rows(view, now - lag - timedelta(hours=1), now)
+            if rows:
+                rate = heat_up_rate(fit, rows[-1])
+                target = s.setpoint - b.thermostat_sensor_bias
+                ttt = time_to_temperature(fit, rows, target=target)
+                if ttt is None and b.t_room is not None and b.t_room < target:
+                    s = suggest(**args, beyond_reach=True)
+
+        self._suggestions = [p for p in self._suggestions if now - SUGGESTION_KEEP <= p[0] < now]
+        self._suggestions.append((now, s.setpoint))
+        agree, n = agreement(view.changes, self._suggestions, now=now, step=self._room.step)
+
+        state = RoomState(time=now, room_id=self._room.room_id, conditions=c, blend=b, feels_like=f,
+                          suggestion=s, heating_effect=effect, heat_up_rate=rate, time_to_temperature=ttt,
+                          agreement=agree, agreement_n=n, lesson_count=len(self._lessons), new_lessons=new,
+                          reasons=notes)
+        self._last_state = state
+        return state
+
+    def _expected(self, view: _View, now: datetime) -> float | None:
+        """The heat-up model's expectation for a one-sensor room (blend's ``expected_temp``)."""
+        fit = self._fit
+        if len(sources(self._room)) != 1 or fit is None or not fit.reliable:
+            return None
+        rows = self._rows(view, now - EXPECTED_WINDOW, now)
+        start = next((r.t_room for r in rows if r.t_room is not None), None)
+        if not rows or start is None:
+            return None
+        return predict(fit, rows, t_start=start)
+
+    def _notes(self) -> tuple[Reason, ...]:
+        notes = []
+        ids = sources(self._room)
+        if len(ids) == 1 and (b := self._biases.get(ids[0])) and b.sun >= SUN_SENSOR_NOTE:
+            notes.append(Reason(code="sensor_in_sun", text="the only sensor is often in the sun: "
+                                                           "another sensor in the room would help"))
+        if self._fit is not None and self._fit.reason:
+            notes.append(Reason(code="thermal", text=self._fit.reason))
+        return tuple(notes)
+
+    def nightly_refit(self, now: datetime, history: RoomHistory) -> None:
+        """Refit sensor biases, the thermal model and preferences from history before ``now``.
+        On a new engine this is the bootstrap: call it, then ``hourly_step``."""
+        view = _View(self._room, history)
+        self._biases = learn_biases(self._room, self._hub, history, now=now, prior=self._biases)
+        rows = self._rows(view, now - THERMAL_WINDOW, now)
+        self._fit = fit_thermal(rows, heating_type=self._room.heating_type, now=now, prior=self._fit)
+        if self._default is None:
+            self._default = self._make_default(view, now)
+        self._refit_preferences(now)
+
+    # --- inputs --------------------------------------------------------------------------
+
+    def add_report(self, report: ComfortReport) -> None:
+        """A comfort report; it takes effect at the first step at or after ``report.made_at``."""
+        if all(_report_key(r) != _report_key(report) for r in self._reports):
+            self._reports.append(report)
+            self._reports.sort(key=lambda r: r.made_at)
+
+    def skip_changes(self, until: datetime) -> None:
+        """Never learn changes at or before ``until`` (the room was in mode off)."""
+        if self._skip_until is None or until > self._skip_until:
+            self._skip_until = until
+
+    def reset(self) -> None:
+        """Reset learning: lessons, reports, preferences and the frozen default. Sensor biases and
+        the thermal fit stay (physics, refitted nightly anyway). Changes already seen stay seen."""
+        self._lessons = []
+        self._reports = []
+        self._targets = {}
+        self._prefs = None
+        self._default = None
+        self._last_new = None
+        self._dirty = True
+
+    # --- storage -------------------------------------------------------------------------
+
+    def to_dict(self) -> dict[str, Any]:
+        """JSON-safe state, including ``STORAGE_VERSION``."""
+        default = None
+        if self._default is not None:
+            default = {d.value: [self._default.get(Slot(day_type=d, index=i)) for i in range(SLOTS_PER_DAY)]
+                       for d in DayType}
+        return {
+            "version": self.STORAGE_VERSION,
+            "room_id": self._room.room_id,
+            "biases": {e: b.to_dict() for e, b in self._biases.items()},
+            "fit": self._fit.to_dict() if self._fit else None,
+            "preferences": self._prefs.to_dict() if self._prefs else None,
+            "default": default,
+            "lessons": [x.to_dict() for x in self._lessons],
+            "reports": [r.to_dict() for r in self._reports],
+            "report_targets": {k: [[t.isoformat(), v, w] for t, v, w in ts] for k, ts in self._targets.items()},
+            "watermark": self._watermark.isoformat() if self._watermark else None,
+            "skip_until": self._skip_until.isoformat() if self._skip_until else None,
+            "suggestions": [[t.isoformat(), sp] for t, sp in self._suggestions],
+            "last_state": self._last_state.to_dict() if self._last_state else None,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any], *, room: RoomConfig, hub: HubConfig) -> RoomEngine:
+        """Restore from ``to_dict``. Older versions are migrated; a newer one is refused."""
+        data = _migrate(dict(data))
+        eng = cls(room, hub)
+        eng._biases = {e: SensorBias.from_dict(b) for e, b in (data.get("biases") or {}).items()}
+        eng._fit = ThermalFit.from_dict(data["fit"]) if data.get("fit") else None
+        eng._prefs = Preferences.from_dict(data["preferences"]) if data.get("preferences") else None
+        if data.get("default"):
+            eng._default = {Slot(day_type=DayType(d), index=i): float(v)
+                            for d, values in data["default"].items() for i, v in enumerate(values)
+                            if v is not None}
+        eng._lessons = [Lesson.from_dict(x) for x in data.get("lessons", ())]
+        eng._reports = [ComfortReport.from_dict(r) for r in data.get("reports", ())]
+        eng._targets = {k: [(datetime.fromisoformat(t), float(v), float(w)) for t, v, w in ts]
+                        for k, ts in (data.get("report_targets") or {}).items()}
+        eng._watermark = datetime.fromisoformat(data["watermark"]) if data.get("watermark") else None
+        eng._skip_until = datetime.fromisoformat(data["skip_until"]) if data.get("skip_until") else None
+        eng._suggestions = [(datetime.fromisoformat(t), float(sp)) for t, sp in data.get("suggestions", ())]
+        eng._last_state = RoomState.from_dict(data["last_state"]) if data.get("last_state") else None
+        eng._dirty = eng._prefs is None
+        return eng
+
+
+def _migrate(data: dict[str, Any]) -> dict[str, Any]:
+    """Bring stored state up to ``STORAGE_VERSION`` (the hook for future versions)."""
+    version = data.get("version", 1)
+    if version > RoomEngine.STORAGE_VERSION:
+        raise ValueError(f"engine state version {version} is newer than {RoomEngine.STORAGE_VERSION}")
+    return data

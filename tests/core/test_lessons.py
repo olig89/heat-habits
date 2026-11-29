@@ -1,5 +1,6 @@
 """Lessons, comfort reports and preferences (HH-06)."""
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
@@ -210,3 +211,19 @@ def test_link_held_recomputes_over_batches():
     b, _ = learn([change(local(1, 18), 22.0, 21.0)], now=local(1, 20))
     linked = link_held(a + b, TZ)
     assert linked[0].held_until == local(1, 18) and linked[1].held_until is None
+
+
+def test_report_direction_is_bounded_by_the_preference_then():
+    report = ComfortReport(room_id="room", feeling=Feeling.TOO_COLD, start=local(1, 7), end=local(1, 8),
+                           made_at=local(1, 8))
+    # Still warming up after a raise to 22: felt 21, so "too cold" mustn't ask for 21.5.
+    targets = report_targets(report, now=local(1, 8), tz=TZ, occupied=None, feels_like_at=lambda t: 21.0,
+                             preferred_at=lambda t: 22.0)
+    assert [x for _, x, _ in targets] == [22.0, 22.0]
+    warm = replace(report, feeling=Feeling.TOO_WARM)
+    targets = report_targets(warm, now=local(1, 8), tz=TZ, occupied=None, feels_like_at=lambda t: 23.0,
+                             preferred_at=lambda t: 22.0)
+    assert [x for _, x, _ in targets] == [22.0, 22.0]
+    targets = report_targets(report, now=local(1, 8), tz=TZ, occupied=None, feels_like_at=lambda t: 21.0,
+                             preferred_at=lambda t: 21.2)
+    assert [x for _, x, _ in targets] == [21.5, 21.5]
