@@ -107,6 +107,10 @@ def suggest(*, now: datetime, room: RoomConfig, slot: Slot, preferred_feels_like
             beyond_reach: bool = False) -> Suggestion:
     """``preferred_feels_like - correction + thermostat_sensor_bias``, clamped and rounded.
 
+    The explanation leads with the setpoint and names the feels-like target in
+    words: "25.0: <what it rests on>; to feel like 24.5 while it's -2 °C
+    outside: the windows feel 0.5 K colder, so the thermostat gets 25.0".
+
     Reasons, most important first: what the preference rests on (lessons in
     this slot, a comfort report, or the frozen default), the feels-like
     parts (as their effect on the setpoint), the thermostat's sensor bias,
@@ -146,17 +150,17 @@ def suggest(*, now: datetime, room: RoomConfig, slot: Slot, preferred_feels_like
     elif beyond_reach:
         reasons.append(Reason(code="heating", text="the heating can't get there within 12 hours"))
 
-    why = []
-    t_out = conditions.t_out if conditions else None
-    if t_out is not None:
-        why.append(f"it's {round(t_out):d} °C outside")  # round first: never "-0 °C"
-    why += [p.text for p in parts[:2] if abs(p.delta or 0.0) >= 0.1]
+    # Lead with the setpoint (what the sensor shows), name the feels-like target in words (HH-21).
+    why = [p.text for p in parts[:2] if abs(p.delta or 0.0) >= 0.1]
     if abs(bias) >= 0.1:
         why.append(f"the thermostat reads {abs(bias):.1f} K {'high' if bias > 0 else 'low'}")
     lead = (basis or report or reasons[0]).text
-    explanation = f"{preferred_feels_like:.1f}: {lead}"
+    explanation = f"{setpoint:.1f}: {lead}; to feel like {preferred_feels_like:.1f}"
+    t_out = conditions.t_out if conditions else None
+    if t_out is not None:
+        explanation += f" while it's {round(t_out):d} °C outside"  # round first: never "-0 °C"
     if why:
-        explanation += f"; {_join(why)}"
+        explanation += f": {_join(why)}"
     explanation += f", so the thermostat gets {setpoint:.1f}"
     if heating_effect is HeatingEffect.NONE:
         explanation += " (but heating doesn't seem to change this room's temperature)"
