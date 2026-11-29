@@ -30,6 +30,8 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, Event, EventStateChangedData, HomeAssistant, State, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_point_in_utc_time,
     async_track_state_change_event,
     async_track_time_change,
     async_track_utc_time_change,
@@ -39,13 +41,14 @@ from homeassistant.util import dt as dt_util
 
 from .configs import hub_config, neighbour_areas, room_configs, used_entities
 from .const import CONF_OPEN_METEO, DEFAULT_OPEN_METEO, DOMAIN, SIGNAL_CHANGED
-from .core.engine import RoomEngine
+from .core.engine import Decision, RoomEngine
 from .core.series import classify_context
 from .core.snapshot import Snapshot, build_snapshot
-from .core.types import ComfortReport, Feeling, HubConfig, Lesson, RoomConfig, RoomHistory, RoomState
+from .core.types import ComfortReport, Feeling, HubConfig, Lesson, RoomConfig, RoomHistory, RoomState, SunInputs
 from .recorder_adapter import Bootstrap, async_read_rows, state_to_row
 from .storage import KEEP, HabitsStore
 from .sunshine import Sunshine
+from .weather_forecast import WeatherForecast
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -57,6 +60,41 @@ NIGHTLY = {"hour": 3, "minute": 30, "second": 0}  # local time
 MODE_OFF = "off"
 MODE_SUGGEST = "suggest"
 MODES = (MODE_OFF, MODE_SUGGEST)
+# Decisions (HH-36): after every step, at each room's next_check, and soon after its thermostat's
+# setpoint or mode changes (debounced: a change often arrives as several state writes).
+DECIDE_DEBOUNCE = 30          # seconds
+DECIDE_MIN_GAP = timedelta(minutes=1)
+DECIDE_FALLBACK = timedelta(hours=1)  # no next_check: the hourly step decides anyway
+FORECAST_AHEAD = timedelta(hours=6)   # a source with less forecast than this ahead counts as none
+PRICE_ADVICE = ("hold_back", "boost", "normal")
+
+
+def price_now(state: State | None) -> str | None:
+    """The price advice sensor's state as the planner reads it: hold_back, boost, normal or None."""
+    if state is None:
+        return None
+    text = state.state.strip().lower().replace("-", "_").replace(" ", "_")
+    return text if text in PRICE_ADVICE else None
+
+
+def thermostat_limits(state: State | None) -> tuple[float | None, float | None, float | None]:
+    """The thermostat's own min_temp, max_temp and target_temp_step (any may be None)."""
+    if state is None:
+        return None, None, None
+
+    def num(key: str) -> float | None:
+        try:
+            v = state.attributes.get(key)
+            return None if v is None else float(v)
+        except (TypeError, ValueError):
+            return None
+
+    return num("min_temp"), num("max_temp"), num("target_temp_step")
+
+
+def has_forecast(inputs: SunInputs | None, now: datetime) -> bool:
+    pts = inputs.t_out.points if inputs is not None else ()
+    return bool(pts) and pts[-1][0] >= now + FORECAST_AHEAD
 
 
 def _time(row: Mapping[str, Any]) -> datetime:
@@ -97,6 +135,14 @@ def live_row(entity_id: str, state: State | None, time: datetime) -> dict[str, A
     return row
 
 
+def _setpoint_or_mode_changed(old: State | None, new: State | None) -> bool:
+    """A thermostat change that matters to a plan: its setpoint, its mode, or it (un)available.
+    Not the heating going on and off or the reading moving (they change all the time)."""
+    if old is None or new is None:
+        return True
+    return old.state != new.state or old.attributes.get("temperature") != new.attributes.get("temperature")
+
+
 class HeatHabitsRuntime:
     """One hub entry's rooms, engines, live history and store."""
 
@@ -123,6 +169,12 @@ class HeatHabitsRuntime:
         self._unsubs: list[CALLBACK_TYPE] = []
         self._closed = False
         self.sunshine = Sunshine(hass, enabled=entry.options.get(CONF_OPEN_METEO, DEFAULT_OPEN_METEO))
+        self.weather = WeatherForecast(hass, self.hub.weather)
+        self.decisions: dict[str, Decision] = {}
+        self._checks: dict[str, CALLBACK_TYPE] = {}   # room -> its scheduled next_check
+        self._soon: dict[str, CALLBACK_TYPE] = {}     # room -> a debounced decide after a thermostat change
+        self._climates: dict[str, str] = {r.climate: r.room_id for r in self.rooms.values()}
+        self._sun: SunInputs | None = None            # the hub's sun inputs for the jobs running now
 
     @property
     def duty_entities(self) -> set[str]:
@@ -203,9 +255,11 @@ class HeatHabitsRuntime:
     async def async_shutdown(self) -> None:
         """Stop listening and the schedules, let a running step finish, save."""
         self._closed = True
-        for unsub in self._unsubs:
+        for unsub in [*self._unsubs, *self._checks.values(), *self._soon.values()]:
             unsub()
         self._unsubs.clear()
+        self._checks.clear()
+        self._soon.clear()
         async with self._lock:
             await self.store.async_save()
 
@@ -218,6 +272,21 @@ class HeatHabitsRuntime:
         row = live_row(entity_id, new, new.last_updated if new else event.time_fired)
         target = self.raw if self.bootstrapped else self._live
         target.setdefault(entity_id, []).append(row)
+        room_id = self._climates.get(entity_id)
+        if room_id is not None and self.bootstrapped and _setpoint_or_mode_changed(event.data["old_state"], new):
+            self._decide_soon(room_id)
+
+    @callback
+    def _decide_soon(self, room_id: str) -> None:
+        """Decide for the room shortly (the thermostat's setpoint or mode changed)."""
+        if self._closed or room_id in self._soon:
+            return
+
+        async def _run(_now: datetime) -> None:
+            self._soon.pop(room_id, None)
+            await self.async_decide(None, [room_id])
+
+        self._soon[room_id] = async_call_later(self.hass, DECIDE_DEBOUNCE, _run)
 
     def _merge_live(self) -> None:
         """After what the recorder returned: each entity's current state (if newer; the recorder
@@ -262,9 +331,28 @@ class HeatHabitsRuntime:
         return build_snapshot(self.hub, list(self.rooms.values()), rows, areas=self.areas, start=start,
                               end=now + HOLD)
 
+    def sun_inputs(self, now: datetime) -> SunInputs | None:
+        """The hub's sun and outdoor forecast: Open-Meteo's, with the weather entity's hourly
+        forecast as ``t_out`` when Open-Meteo has no forecast ahead (off, or failing)."""
+        sun = self.sunshine.history_inputs
+        if has_forecast(sun, now) or self.weather.t_out is None:
+            return sun
+        if sun is None:
+            return SunInputs(source="weather", t_out=self.weather.t_out)
+        return dataclasses.replace(sun, t_out=self.weather.t_out)
+
+    async def _async_refresh_inputs(self, now: datetime, *, full: bool = False) -> None:
+        """Open-Meteo when due; the weather entity's forecast when Open-Meteo gives none ahead."""
+        if await self.sunshine.async_refresh(now, keep=KEEP, full=full):
+            self.store.data.sun = self.sunshine.to_dict()
+        if not has_forecast(self.sunshine.history_inputs, now):
+            await self.weather.async_refresh(now)
+        self._sun = self.sun_inputs(now)
+
     def history(self, snap: Snapshot, room_id: str) -> RoomHistory:
-        """One room's history, with the hub's sunshine (the same for every room)."""
-        return dataclasses.replace(snap.room_history(room_id), sun=self.sunshine.history_inputs)
+        """One room's history, with the hub's sunshine and forecast (the same for every room)."""
+        sun = self._sun if self._sun is not None else self.sunshine.history_inputs
+        return dataclasses.replace(snap.room_history(room_id), sun=sun)
 
     # --- bootstrap -----------------------------------------------------------------------
 
@@ -284,10 +372,10 @@ class HeatHabitsRuntime:
         self._unsubs.append(async_track_utc_time_change(self.hass, self._on_hour, minute=0, second=0))
         self._unsubs.append(async_track_time_change(self.hass, self._on_night, **NIGHTLY))
         self._publish()
+        await self.async_decide()
 
     async def _async_bootstrap(self, now: datetime) -> None:
-        if await self.sunshine.async_refresh(now, keep=KEEP, full=True):
-            self.store.data.sun = self.sunshine.to_dict()
+        await self._async_refresh_inputs(now, full=True)
         await self.async_read_recorder(now)
         self._merge_live()
         self.bootstrapped = True
@@ -322,8 +410,7 @@ class HeatHabitsRuntime:
         """An hourly step for the rooms (all by default), then store and publish. Also used right
         after a report or a reset (the engine allows steps off the hour)."""
         now = now or dt_util.utcnow()
-        if await self.sunshine.async_refresh(now, keep=KEEP):
-            self.store.data.sun = self.sunshine.to_dict()
+        await self._async_refresh_inputs(now)
         async with self._lock:
             snap = await self.hass.async_add_executor_job(self.snapshot, now, STEP_SPAN)
             for room_id in [r for r in (room_ids if room_ids is not None else self.rooms) if self.learning(r)]:
@@ -333,6 +420,75 @@ class HeatHabitsRuntime:
             self._trim_raw(now - RAW_KEEP)
             self.store.schedule_save()
         self._publish()
+        await self.async_decide(now, room_ids)
+
+    # --- decisions (HH-36) ---------------------------------------------------------------
+
+    def engine_mode(self, room_id: str) -> str:
+        """The mode the engine decides in (it plans in every mode, writes only in auto)."""
+        return self.mode(room_id)
+
+    async def async_decide(self, now: datetime | None = None, room_ids: Sequence[str] | None = None) -> None:
+        """Let the rooms' engines decide (plan; in Auto, what to write), then schedule each room's
+        next check. Rooms that are off are left alone."""
+        if self._closed or not self.bootstrapped:
+            return
+        now = now or dt_util.utcnow()
+        price = price_now(self.hass.states.get(self.hub.price_advice)) if self.hub.price_advice else None
+        rooms = [r for r in (room_ids if room_ids is not None else list(self.rooms)) if self.learning(r)]
+        if not rooms:
+            return
+        async with self._lock:
+            if self._sun is None:
+                self._sun = self.sun_inputs(now)
+            snap = await self.hass.async_add_executor_job(self.snapshot, now, STEP_SPAN)
+            for room_id in rooms:
+                limits = thermostat_limits(self.hass.states.get(self.rooms[room_id].climate))
+                try:
+                    decision, saved = await self.hass.async_add_executor_job(
+                        self._decide_room, room_id, snap, now, self.engine_mode(room_id), price, limits)
+                except Exception:  # one room's trouble must not stop the others
+                    _LOGGER.exception("Heat Habits could not plan %s", self.rooms[room_id].name)
+                    continue
+                self.decisions[room_id] = decision
+                self.store.room(room_id)["engine"] = saved
+                await self._async_act(room_id, decision, now)
+            self.store.schedule_save()
+        for room_id in rooms:
+            if (decision := self.decisions.get(room_id)) is not None:
+                self._schedule_check(room_id, decision.next_check, now)
+        self._publish()
+
+    def _decide_room(self, room_id: str, snap: Snapshot, now: datetime, mode: str, price: str | None,
+                     limits: tuple[float | None, float | None, float | None]) -> tuple[Decision, dict[str, Any]]:
+        engine = self.engines[room_id]
+        decision = engine.decide(now, self.history(snap, room_id), mode=mode, paused=self.paused(),
+                                 price_now=price, limits=limits)
+        return decision, engine.to_dict()
+
+    def paused(self) -> bool:
+        """Auto may not write anywhere right now (HH-37: Pause Auto, "Pause Auto while…")."""
+        return False
+
+    async def _async_act(self, room_id: str, decision: Decision, now: datetime) -> None:
+        """Carry out a decision (HH-37 writes; until then nothing is ever written)."""
+
+    @callback
+    def _schedule_check(self, room_id: str, when: datetime | None, now: datetime) -> None:
+        """Decide for the room again at ``when`` (its plan's next change, a hold's end, the write
+        spacing); at the latest with the next hourly step."""
+        if (old := self._checks.pop(room_id, None)) is not None:
+            old()
+        if self._closed:
+            return
+        when = when or now + DECIDE_FALLBACK
+        when = max(when, dt_util.utcnow() + DECIDE_MIN_GAP)
+
+        async def _run(_now: datetime) -> None:
+            self._checks.pop(room_id, None)
+            await self.async_decide(None, [room_id])
+
+        self._checks[room_id] = async_track_point_in_utc_time(self.hass, _run, when)
 
     def _step_room(self, room_id: str, snap: Snapshot, now: datetime) -> tuple[RoomState, dict[str, Any]]:
         engine = self.engines[room_id]

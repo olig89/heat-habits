@@ -5,7 +5,8 @@
     "frontend",
     "logbook",
     "panel_custom",
-    "recorder"
+    "recorder",
+    "weather"
   ],
   "codeowners": [
     "@olig89"
