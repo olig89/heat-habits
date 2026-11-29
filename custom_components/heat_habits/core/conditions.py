@@ -5,9 +5,8 @@ from __future__ import annotations
 import statistics
 from datetime import datetime
 
-from .blend import cloud_at
 from .series import climate_series, heating_series, rolling_duty, value_at
-from .sun import sun_on_facade, sun_position
+from .sunlight import sunlight_at
 from .types import Conditions, HubConfig, RoomConfig, RoomHistory, Series, ThermostatSensor
 
 
@@ -43,8 +42,7 @@ def conditions_at(t: datetime, *, room: RoomConfig, hub: HubConfig, history: Roo
     ``current_temperature`` series) can be passed when the caller has them,
     to save rebuilding them from the records.
     """
-    elevation, azimuth = sun_position(t, hub.latitude, hub.longitude)
-    cloud = cloud_at(t, hub, history)
+    sun = sunlight_at(t, room, hub, history)  # lux, else Open-Meteo, else weather cloud, else none
     if heating is None:
         heating = heating_series(room, history)
     floor = _at(history, room.floor_probe, t)
@@ -58,11 +56,10 @@ def conditions_at(t: datetime, *, room: RoomConfig, hub: HubConfig, history: Roo
         time=t,
         t_room=t_room,
         t_out=_at(history, hub.outdoor, t),
-        sun_elevation=round(elevation, 2),
-        sun_azimuth=round(azimuth, 2),
-        # No cloud cover known: no sun (a clear sky is never assumed; same rule as blend.sun_at).
-        sun_on_facade=0.0 if cloud is None else round(sun_on_facade(elevation, azimuth, room.facade, cloud), 4),
-        cloud=cloud,
+        sun_elevation=round(sun.elevation, 2),
+        sun_azimuth=round(sun.azimuth, 2),
+        sun_on_facade=round(sun.value, 4),
+        cloud=sun.cloud,
         cover_open=cover_open_at(t, room, history),
         humidity=_at(history, room.humidity, t),
         lux=_at(history, room.lux, t),
@@ -71,4 +68,5 @@ def conditions_at(t: datetime, *, room: RoomConfig, hub: HubConfig, history: Roo
         flow_temp=_at(history, hub.flow_temperature, t),
         neighbour_temp=statistics.fmean(nbrs) if nbrs else None,
         occupied=None if occ is None else occ > 0,
+        sun_source=sun.source,
     )

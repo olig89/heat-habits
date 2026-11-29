@@ -230,6 +230,21 @@ class SetpointChange(_Serial):
 
 
 @_frozen
+class SunInputs(_Serial):
+    """Hourly sunshine at the hub's location (HH-18), e.g. from Open-Meteo (``core/open_meteo.py``).
+
+    Step series: each hour's value holds from the hour's start (Open-Meteo's
+    radiation is the mean over the hour before its timestamp, so it is placed
+    an hour earlier; cloud cover is centred on its timestamp).
+    """
+
+    dni: Series = field(default_factory=Series)    # direct normal irradiance, W/m²
+    dhi: Series = field(default_factory=Series)    # diffuse horizontal irradiance, W/m²
+    cloud: Series = field(default_factory=Series)  # cloud cover 0..1
+    source: str = "open_meteo"
+
+
+@_frozen
 class RoomHistory(_Serial):
     """Everything the engine reads for one room, as series up to ``end``.
 
@@ -248,6 +263,7 @@ class RoomHistory(_Serial):
     series: Mapping[str, Series] = field(default_factory=dict)
     attributes: Mapping[str, Mapping[str, Series]] = field(default_factory=dict)
     neighbours: Mapping[str, Series] = field(default_factory=dict)
+    sun: SunInputs | None = None  # hourly sunshine for the hub (HH-18); None = not fetched
 
 
 # --- configuration ---------------------------------------------------------------------------
@@ -335,6 +351,7 @@ class Conditions(_Serial):
     flow_temp: float | None = None
     neighbour_temp: float | None = None  # mean of the neighbours' temperatures
     occupied: bool | None = None
+    sun_source: str | None = None        # what sun_on_facade came from: lux, open_meteo, weather, none (HH-18)
 
 
 @_frozen

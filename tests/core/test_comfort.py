@@ -146,7 +146,8 @@ def test_sun_needs_cloud_data():
     f = feels_like(c, r)
     assert part(f, "sun") is None
     note = next(p for p in f.parts if p.code == "sun_ignored")
-    assert note.delta is None and "no weather entity" in note.text
+    assert note.delta is None and "weather entity" in note.text and "Open-Meteo" in note.text
+    assert c.sun_source == "none"
     s = suggest(now=noon, room=r, slot=__import__("custom_components.heat_habits.core.slots", fromlist=["x"])
                 .slot_of(noon, "Europe/Berlin"), preferred_feels_like=21.0, confidence=0.0, lesson_count=0,
                 feels_like=f, blend=BlendResult(t_room=21.0), conditions=c, tz="Europe/Berlin")

@@ -1,7 +1,7 @@
 """Replay a saved snapshot through Heat Habits, hour by hour, without Home Assistant.
 
     python tools/replay.py SNAPSHOT [--report FEELING:FROM:TO ...] [--room ROOM_ID] [--out DIR]
-                           [--warmup HOURS] [--refit-hour H]
+                           [--warmup HOURS] [--refit-hour H] [--open-meteo [--refetch]]
 
 SNAPSHOT is a snapshot folder (``room.json`` plus one CSV per entity; format
 in ``custom_components/heat_habits/core/api.md``). For each room the engine
@@ -14,6 +14,13 @@ apply at their end time, never earlier.
 and TO are ISO dates or times, in the hub's timezone unless they carry an
 offset, e.g. ``too_cold:2026-11-20T00:00:2026-11-22T23:00``.
 
+``--open-meteo`` adds Open-Meteo's hourly sunshine for the snapshot's
+location and period (rounded to 2 decimals; the archive API for periods
+older than 92 days), cached as ``open_meteo.json`` in the snapshot folder so
+reruns don't refetch (``--refetch`` replaces it). Sun precedence per room:
+lux sensor, Open-Meteo, weather entity's cloud cover, none. Weather data by
+Open-Meteo.com (CC BY 4.0).
+
 Writes ``replay.csv`` (one row per room and hour: air, blended, feels-like
 and its parts, the suggestion and its reasons) and ``replay.md`` (what it
 saw, what it would have suggested and when, and why) into ``--out``
@@ -24,11 +31,13 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import statistics
 import sys
+import urllib.request
 from collections.abc import Sequence
-from dataclasses import dataclass
-from datetime import datetime, timedelta
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,6 +46,7 @@ if str(ROOT) not in sys.path:  # load core by path; never put core/ itself on sy
 
 from custom_components.heat_habits.core.blend import reference  # noqa: E402
 from custom_components.heat_habits.core.engine import RoomEngine  # noqa: E402
+from custom_components.heat_habits.core.open_meteo import CREDIT, parse, url_for_period  # noqa: E402
 from custom_components.heat_habits.core.series import HOUR, align, climate_series, value_at  # noqa: E402
 from custom_components.heat_habits.core.slots import zone  # noqa: E402
 from custom_components.heat_habits.core.snapshot import Snapshot, load_snapshot  # noqa: E402
@@ -45,12 +55,13 @@ from custom_components.heat_habits.core.types import (  # noqa: E402
     Feeling,
     RoomConfig,
     RoomState,
+    SunInputs,
 )
 
 PARTS = ("glass", "floor", "room_type", "radiators", "sun", "humidity")
 COLUMNS = ("room", "time", "setpoint", "thermostat", "air", "blended", "t_out", "feels_like", "correction",
            *PARTS, "preferred", "suggestion_raw", "suggestion", "confidence", "slot", "lessons",
-           "heating_effect", "time_to_temperature_min", "agreement", "new_lessons", "explanation", "reasons")
+           "sun_source", "heating_effect", "time_to_temperature_min", "agreement", "new_lessons", "explanation", "reasons")
 MD_CHANGES_SHOWN = 80
 
 
@@ -95,11 +106,38 @@ def _fmt(v, nd=2):
     return str(v)
 
 
+OPEN_METEO_FILE = "open_meteo.json"
+
+
+def fetch_json(url: str) -> dict:
+    """GET ``url`` as JSON (urllib; tests replace this)."""
+    with urllib.request.urlopen(url, timeout=30) as resp:  # noqa: S310 (an https Open-Meteo URL)
+        return json.load(resp)
+
+
+def open_meteo_sun(snap: Snapshot, folder: Path, *, refetch: bool = False) -> SunInputs:
+    """Open-Meteo sunshine for the snapshot, from ``open_meteo.json`` in its folder, else fetched
+    once and cached there."""
+    cache = folder / OPEN_METEO_FILE
+    if cache.exists() and not refetch:
+        data = json.loads(cache.read_text(encoding="utf-8"))
+    else:
+        url = url_for_period(snap.hub.latitude, snap.hub.longitude, snap.start, snap.end,
+                             today=datetime.now(UTC).date())
+        data = fetch_json(url)
+        cache.write_text(json.dumps(data) + "\n", encoding="utf-8", newline="\n")
+    return parse(data)
+
+
 def replay_room(snap: Snapshot, room: RoomConfig, reports: Sequence[ComfortReport], *,
-                warmup: timedelta = timedelta(hours=24), refit_hour: int = 3) -> RoomRun:
-    """Step one room's engine hourly over the snapshot; nightly refits see data up to then only."""
+                warmup: timedelta = timedelta(hours=24), refit_hour: int = 3,
+                sun: SunInputs | None = None) -> RoomRun:
+    """Step one room's engine hourly over the snapshot; nightly refits see data up to then only.
+    ``sun``: hourly sunshine (Open-Meteo) for the hub, when the caller has it."""
     z = zone(snap.hub.tz)
     history = snap.room_history(room.room_id)
+    if sun is not None:
+        history = replace(history, sun=sun)
     engine = RoomEngine(room, snap.hub)
     for r in [*snap.reports, *reports]:
         if r.room_id == room.room_id:
@@ -138,6 +176,7 @@ def replay_room(snap: Snapshot, room: RoomConfig, reports: Sequence[ComfortRepor
             "confidence": _fmt(sg.confidence if sg else None),
             "slot": sg.slot.label if sg else "",
             "lessons": s.lesson_count,
+            "sun_source": (s.conditions.sun_source or "") if s.conditions else "",
             "heating_effect": s.heating_effect.value,
             "time_to_temperature_min": _fmt(None if s.time_to_temperature is None
                                             else round(s.time_to_temperature.total_seconds() / 60)),
@@ -171,6 +210,13 @@ def write_markdown(path: Path, snap: Snapshot, runs: Sequence[RoomRun], folder: 
         out += ["### What it saw", "", "| Sensor | Steady bias | Sun bias | Against |", "|---|---|---|---|"]
         for e, b in eng.biases.items():
             out.append(f"| `{e}` | {b.steady:+.2f} K | {b.sun:.2f} K | {b.relative_to} |")
+        sources: dict[str, int] = {}
+        for row in run.rows:
+            if row["sun_source"]:
+                sources[row["sun_source"]] = sources.get(row["sun_source"], 0) + 1
+        names = {"lux": "the lux sensor", "open_meteo": f"Open-Meteo ({CREDIT})",
+                 "weather": "the weather entity's cloud cover", "none": "none (sun left out)"}
+        out += ["", "Sun from: " + ", ".join(f"{names.get(k, k)}, {n} h" for k, n in sources.items())]
         fit = eng.fit
         out += ["", f"Heating effect: **{states[-1].heating_effect.value}**"
                     + (f" ({fit.reason})" if fit and fit.reason else ""), ""]
@@ -233,6 +279,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, help="output folder (default: <snapshot>-replay beside it)")
     ap.add_argument("--warmup", type=float, default=24.0, help="hours of history before the first step")
     ap.add_argument("--refit-hour", type=int, default=3, help="local hour of the nightly refit")
+    ap.add_argument("--open-meteo", action="store_true",
+                    help="add Open-Meteo sunshine (cached as open_meteo.json in the snapshot folder)")
+    ap.add_argument("--refetch", action="store_true", help="with --open-meteo: fetch again, replacing the cache")
     args = ap.parse_args(argv)
 
     snap = load_snapshot(args.snapshot)
@@ -241,6 +290,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     folder = args.snapshot.resolve()
     out = args.out or folder.parent / f"{folder.name}-replay"
     out.mkdir(parents=True, exist_ok=True)
+    sun = open_meteo_sun(snap, folder, refetch=args.refetch) if args.open_meteo else None
     runs = []
     for room in rooms:
         try:
@@ -248,7 +298,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         except argparse.ArgumentTypeError as err:
             ap.error(str(err))
         runs.append(replay_room(snap, room, reports, warmup=timedelta(hours=args.warmup),
-                                refit_hour=args.refit_hour))
+                                refit_hour=args.refit_hour, sun=sun))
     with (out / "replay.csv").open("w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=COLUMNS, lineterminator="\n")
         w.writeheader()

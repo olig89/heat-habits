@@ -42,6 +42,8 @@ def _examples():
                       thermostat_sensor_bias=0.3, reasons=(reason,)),
         T.FeelsLike(t_room=20.8, value=20.4, correction=-0.4, mrt=20.0, parts=(reason,)),
         T.ThermalRow(start=NOW, t_room=20.8, duty=0.3, t_out=-5.0, sun=0.1),
+        T.SunInputs(dni=T.Series(points=((NOW, 700.0),)), dhi=T.Series(points=((NOW, 60.0),)),
+                    cloud=T.Series(points=((NOW, 0.2),), end=NOW + timedelta(hours=1))),
         T.ThermalFit(fitted_at=NOW, heating_effect=T.HeatingEffect.WORKS, reliable=True, a=0.5, b=0.05,
                      lag=timedelta(hours=2)),
         T.Suggestion(time=NOW, setpoint=22.0, preferred_feels_like=21.6, correction=-0.4,
