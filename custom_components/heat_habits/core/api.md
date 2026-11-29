@@ -555,6 +555,9 @@ def leak_flags(rooms: Mapping[str, tuple[HeatingType, ThermalFit | None]]) -> di
     >= LEAK_RATIO × their median. Rooms not flagged are absent."""
 ```
 
+Implemented in HH-34: rooms with no fit, a non-plannable fit or a loss_index ≤ 0 are left out
+of the comparison (and can't be flagged); `LeakFlag.to_dict()` for the room state.
+
 ## Lane B: thermal model
 
 ### `core/thermal.py` (HH-05), cross-lane (lane A's engine and suggest call it)
