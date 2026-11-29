@@ -149,7 +149,7 @@ def suggest(*, now: datetime, room: RoomConfig, slot: Slot, preferred_feels_like
     why = []
     t_out = conditions.t_out if conditions else None
     if t_out is not None:
-        why.append(f"it's {t_out:.0f} °C outside")
+        why.append(f"it's {round(t_out):d} °C outside")  # round first: never "-0 °C"
     why += [p.text for p in parts[:2] if abs(p.delta or 0.0) >= 0.1]
     if abs(bias) >= 0.1:
         why.append(f"the thermostat reads {abs(bias):.1f} K {'high' if bias > 0 else 'low'}")

@@ -30,7 +30,7 @@ from .blend import blend, learn_biases, readings_at, source_series, sources, sun
 from .comfort import feels_like
 from .conditions import conditions_at
 from .lessons import lessons_from_changes, link_held, report_targets
-from .preferences import Preferences, fit_preferences, frozen_default, preferred
+from .preferences import NEIGHBOUR_BORROW, Preferences, fit_preferences, frozen_default, preferred
 from .series import (
     DAY,
     QUARTER,
@@ -382,10 +382,14 @@ class RoomEngine:
         return state
 
     def _reports_for(self, slot: Slot) -> list[ComfortReport]:
-        """The applied reports that cover this slot (the ones a suggestion here may cite)."""
+        """The applied reports that cover this slot or one it borrows from (±2 slots, same day
+        type): the ones a suggestion here may cite."""
         z = self._hub.tz
+
+        def near(s: Slot) -> bool:
+            return s.day_type is slot.day_type and abs(s.index - slot.index) <= max(NEIGHBOUR_BORROW)
         return [r for r in self._reports
-                if any(slot_of(t, z) == slot for t, _, _ in self._targets.get(_report_key(r), ()))]
+                if any(near(slot_of(t, z)) for t, _, _ in self._targets.get(_report_key(r), ()))]
 
     def _expected(self, view: _View, now: datetime) -> float | None:
         """The heat-up model's expectation for a one-sensor room (blend's ``expected_temp``)."""
