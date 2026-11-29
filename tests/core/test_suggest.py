@@ -71,9 +71,10 @@ def test_reasons_and_explanation():
     assert s.reasons[0].text == "you set 22.5 around 07:00 on 6 of the last 8 Tuesdays with a change then"
     glass = next(x for x in s.reasons if x.code == "glass")
     assert glass.delta == pytest.approx(-next(p.delta for p in f.parts if p.code == "glass"))
-    assert s.explanation.startswith("22.5: you set 22.5 around 07:00 on 6 of the last 8 Tuesdays")
-    assert "it's -5 °C outside and the windows feel 0.5 K colder" in s.explanation
-    assert s.explanation.endswith(f", so the thermostat gets {s.setpoint:.1f}")
+    # Leads with the setpoint; the feels-like target is named in words (HH-21).
+    assert s.explanation == ("23.0: you set 22.5 around 07:00 on 6 of the last 8 Tuesdays with a change then; "
+                             "to feel like 22.5 while it's -5 °C outside: the windows feel 0.5 K colder, "
+                             "so the thermostat gets 23.0")
     assert s.setpoint == 23.0  # 22.5 + 0.46 of cold glass, rounded
 
 

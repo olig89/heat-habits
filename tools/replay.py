@@ -255,7 +255,7 @@ def write_markdown(path: Path, snap: Snapshot, runs: Sequence[RoomRun], folder: 
             if sg is None:
                 continue
             if last is None or sg.setpoint != last:
-                changes.append(f"- {s.time.astimezone(z):%a %d %b %H:%M}: **{sg.setpoint:.1f}**. {sg.explanation}")
+                changes.append(f"- {s.time.astimezone(z):%a %d %b %H:%M}: {sg.explanation}")
                 last = sg.setpoint
         out += changes[:MD_CHANGES_SHOWN]
         if len(changes) > MD_CHANGES_SHOWN:

@@ -22,7 +22,7 @@ For each room you add:
 
 - **Temperature:** one reading from every thermometer in the room. A sensor that always reads high (an air purifier, say) is corrected; one that sits in the sun stops counting while the sun is on it.
 - **Feels like:** the room temperature corrected for what you feel but a thermometer doesn't: cold glass, a warm floor, sun through the windows. A room with big windows on a frosty day feels colder than its number.
-- **Suggested setpoint:** what to set the thermostat to so the room feels the way you usually want it at this time of day. Its attributes explain why, for example: *"22.5: you set 22.5 on 6 of the last 8 Tuesdays at 07:00; it's −5 °C outside and the windows feel 0.4 K colder, so the thermostat gets 22.9."*
+- **Suggested setpoint:** what to set the thermostat to so the room feels the way you usually want it at this time of day. Its attributes explain why, for example: *"23.0: you set 22.5 around 07:00 on 6 of the last 8 Tuesdays with a change then; to feel like 22.5 while it's −5 °C outside: the windows feel 0.5 K colder, so the thermostat gets 23.0."*
 - **Time to temperature** and **heat-up rate:** how long the room takes to warm, learned from its own history.
 - **Heating effect:** whether turning the room's heating on actually warms it (works / weak / no effect / not known yet). Handy for finding a valve that does nothing.
 - **Agreement:** how often the suggestion matched what you then set by hand.

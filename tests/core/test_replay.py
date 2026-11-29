@@ -78,7 +78,9 @@ def test_a_too_cold_report_raises_it_more_from_its_end_time(runs):
     assert rise_reported > rise_plain + 0.2
     assert day_mean(reported, cold, "suggestion", day) > day_mean(plain, cold, "suggestion", day)
     noon = next(r for r in reported if r["time"].startswith("2026-11-23T12:00"))
-    assert noon["explanation"].startswith(noon["preferred"][:4]) and "too cold" in noon["explanation"]
+    assert noon["explanation"].startswith(noon["suggestion"] + ": ") and "too cold" in noon["explanation"]
+    assert f"to feel like {float(noon['preferred']):.1f}" in noon["explanation"]
+    assert noon["explanation"].endswith(f"so the thermostat gets {noon['suggestion']}")
     night = next(r for r in reported if r["time"].startswith("2026-11-23T02:00"))
     assert "too cold" not in night["explanation"]  # the report covered 07:00-22:00 only
     assert "## Test bathroom" in md and "too_cold, Thu 19 Nov 00:00 to Sun 22 Nov 00:00" in md

@@ -204,9 +204,10 @@ quality, the schedule. Diagnostics download includes all of it, with entity
 IDs only.
 
 **Explainability.** Every suggestion and write carries plain reasons, e.g.
-"22.5: you set 22.5 on 6 of the last 8 Tuesdays at 07:00. The wall sensor
-reads 1.2 K high in this sun and the big windows feel 0.4 K colder, so the
-thermostat gets 24.1." Writes go to the logbook with the same text.
+"24.0: you set 22.5 around 07:00 on 6 of the last 8 Tuesdays; to feel like
+22.5: the big windows feel 0.4 K colder and the wall sensor reads 1.2 K high in
+this sun, so the thermostat gets 24.0." It leads with the setpoint and names
+the feels-like target in words. Writes go to the logbook with the same text.
 
 **Safe defaults.** Suggest mode; clamps 16–26 °C and a 12 °C frost floor;
 steps of at most 0.5 K and one write per 15 min per room; no writes while the
