@@ -19,6 +19,8 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState, ConfigSubentry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import floor_registry as fr
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import async_call_later
 
@@ -126,21 +128,30 @@ def snapshot(hass: HomeAssistant) -> dict[str, Any]:
     if entry is None:
         return {"version": VERSION, "set_up": False}
     rt = _runtime(entry)
+    # Floors and areas in the order Home Assistant keeps them (Settings > Areas, drag to reorder).
+    area_reg = ar.async_get(hass)
+    order = {a.id: i for i, a in enumerate(area_reg.async_list_areas())}
     rooms = []
     for sub in entry.subentries.values():
         if sub.subentry_type != SUBENTRY_ROOM:
             continue
         room_id = sub.unique_id or sub.data.get("room_id")
+        area = area_reg.async_get_area(room_id)
         rooms.append({
             "id": room_id,
             "name": sub.title,
             "area_name": area_name(hass, room_id),
+            "icon": area.icon if area else None,
+            "floor_id": area.floor_id if area else None,
             "config": {**sub.data, "windows": windows_from_data(sub.data)},
             "mode": rt.mode(room_id) if rt else None,
             "state": _state(rt.states.get(room_id)) if rt and rt.learning(room_id) else None,
             "entities": _entity_ids(hass, entry, room_id),
         })
-    rooms.sort(key=lambda r: r["name"].lower())
+    rooms.sort(key=lambda r: (order.get(r["id"], len(order)), r["name"].lower()))
+    used = {r["floor_id"] for r in rooms}
+    floors = [{"floor_id": f.floor_id, "name": f.name, "icon": f.icon, "level": f.level}
+              for f in fr.async_get(hass).async_list_floors() if f.floor_id in used]
     sun = rt.sunshine if rt else None
     options = entry.options
     return {
@@ -161,6 +172,7 @@ def snapshot(hass: HomeAssistant) -> dict[str, Any]:
             "error": sun.error if sun else None,
             "credit": CREDIT,
         },
+        "floors": floors,
         "rooms": rooms,
     }
 

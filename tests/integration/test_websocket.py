@@ -228,3 +228,40 @@ def test_versions_agree() -> None:
     panel = re.search(r'const PANEL_VERSION = "([^"]+)"', (ROOT / "www" / "heat-habits-panel.js").read_text(encoding="utf-8"))
     assert panel is not None
     assert manifest == VERSION == panel.group(1)
+
+
+async def test_floors_and_rooms_in_home_assistants_order(hass: HomeAssistant, hass_ws_client) -> None:
+    """HH-26: the page gets floors and rooms in the order Home Assistant keeps them (Settings >
+    Areas, drag to reorder), not alphabetically; a room without a floor has floor_id None."""
+    from homeassistant.helpers import floor_registry as fr
+
+    floors = fr.async_get(hass)
+    ground = floors.async_create("Ground floor", level=0).floor_id
+    upstairs = floors.async_create("Upstairs", level=1, icon="mdi:stairs-up").floor_id
+    areas = ar.async_get(hass)
+    ids = {}
+    for name, floor in (("Zeta", ground), ("Alpha", ground), ("Mid", ground), ("Attic", upstairs), ("Shed", None)):
+        ids[name] = areas.async_create(name, floor_id=floor, icon="mdi:sofa" if name == "Mid" else None).id
+    areas.async_reorder([ids["Mid"], ids["Zeta"], ids["Alpha"], ids["Attic"], ids["Shed"]])
+    floors.async_reorder([upstairs, ground])
+    hass.states.async_set("sensor.outdoor_temperature", "2.0")
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="Heat Habits", data={"outdoor": "sensor.outdoor_temperature"},
+        options={"clamp_min": 16.0, "clamp_max": 26.0, "step": 0.5, "open_meteo": False},
+        subentries_data=[ConfigSubentryData(data={"room_id": aid, "name": name, "climate": f"climate.{aid}"},
+                                            subentry_type=SUBENTRY_ROOM, title=name, unique_id=aid)
+                         for name, aid in ids.items()])
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": "heat_habits/subscribe"})
+    assert (await client.receive_json())["success"]
+    event = (await client.receive_json())["event"]
+    assert [r["name"] for r in event["rooms"]] == ["Mid", "Zeta", "Alpha", "Attic", "Shed"]  # the user's order
+    assert [f["floor_id"] for f in event["floors"]] == [upstairs, ground]
+    assert event["floors"][0] == {"floor_id": upstairs, "name": "Upstairs", "icon": "mdi:stairs-up", "level": 1}
+    by_name = {r["name"]: r for r in event["rooms"]}
+    assert by_name["Mid"]["floor_id"] == ground and by_name["Mid"]["icon"] == "mdi:sofa"
+    assert by_name["Shed"]["floor_id"] is None

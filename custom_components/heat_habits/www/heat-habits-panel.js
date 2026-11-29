@@ -88,6 +88,14 @@ function when(iso) {
   const t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   return d.toDateString() === new Date().toDateString() ? t : `${d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })} ${t}`;
 }
+// A floor's own icon, else Home Assistant's floor icon for its level.
+function floorIcon(f) {
+  if (f.icon) return f.icon;
+  if (f.level == null) return "mdi:home-floor-0";
+  if (f.level < 0) return f.level === -1 ? "mdi:home-floor-negative-1" : "mdi:home-floor-b";
+  return f.level <= 3 ? `mdi:home-floor-${f.level}` : "mdi:home-floor-3";
+}
+
 // A room's window walls in words: "South (lots of glass), West (some glass)".
 function windowsText(rows) {
   if (!rows?.length) return "no windows";
@@ -268,7 +276,16 @@ class HeatHabitsPanel extends HTMLElement {
       return `<div class="card">No rooms yet. ${this._admin ? `Add one under <a href="#" data-tab="settings">Settings</a>, or on the Heat Habits entry under Settings → Devices &amp; services.` : "An administrator can add them."}</div>`;
     }
     const waiting = d.loaded && !d.bootstrapped ? `<div class="card notice">Reading the history Home Assistant kept, to learn from it… This takes a moment after a restart.</div>` : "";
-    return `${waiting}<div class="grid">${d.rooms.map((r) => this._roomCard(r)).join("")}</div>
+    const grid = (rooms) => `<div class="grid">${rooms.map((r) => this._roomCard(r)).join("")}</div>`;
+    // Grouped by floor, in Home Assistant's own order of floors and of areas (the server sends
+    // both in registry order). One floor or none: no headings.
+    const floors = (d.floors || []).filter((f) => d.rooms.some((r) => r.floor_id === f.floor_id));
+    if (floors.length < 2) return `${waiting}${grid(d.rooms)}${this._credit(d)}`;
+    const known = new Set(floors.map((f) => f.floor_id));
+    const groups = floors.map((f) => ({ name: f.name, icon: floorIcon(f), rooms: d.rooms.filter((r) => r.floor_id === f.floor_id) }));
+    const other = d.rooms.filter((r) => !known.has(r.floor_id));
+    if (other.length) groups.push({ name: "Other", icon: "mdi:home-outline", rooms: other });
+    return `${waiting}${groups.map((g) => `<h2 class="floor"><ha-icon icon="${esc(g.icon)}"></ha-icon> ${esc(g.name)}</h2>${grid(g.rooms)}`).join("")}
       ${this._credit(d)}`;
   }
 
@@ -289,7 +306,7 @@ class HeatHabitsPanel extends HTMLElement {
 
   // The area's own icon (area registry), else one for the room type.
   _roomIcon(room) {
-    return this._hass.areas?.[room.id]?.icon || ROOM_TYPE_ICON[room.config?.room_type] || "mdi:home-thermometer-outline";
+    return room.icon || this._hass.areas?.[room.id]?.icon || ROOM_TYPE_ICON[room.config?.room_type] || "mdi:home-thermometer-outline";
   }
 
   // Which way the suggestion would move the thermostat: compared with its setpoint now, both
@@ -764,6 +781,9 @@ const STYLES = `
   .room[data-action="open"] { cursor:pointer; }
   .room[data-action="open"]:hover, .room[data-action="open"]:focus-visible { border-color: var(--primary-color); outline:none; }
   .room.off { opacity:.75; }
+  h2.floor { display:flex; align-items:center; gap:8px; margin:20px 0 10px; color: var(--secondary-text-color); }
+  h2.floor:first-of-type { margin-top:4px; }
+  h2.floor ha-icon { --mdc-icon-size:20px; }
   .roomhead { display:flex; align-items:center; gap:10px; margin-bottom:10px; }
   .roomhead .grow { flex:1; }
   .areaicon { --mdc-icon-size:24px; color: var(--secondary-text-color); flex:none; }
