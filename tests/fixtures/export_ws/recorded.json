@@ -1,0 +1,292 @@
+{
+ "end": "2026-11-16T12:00:00+00:00",
+ "get_config": {
+  "latitude": 32.87336,
+  "longitude": -117.22743,
+  "time_zone": "US/Pacific"
+ },
+ "get_states": [
+  {
+   "entity_id": "automation.morning_heat",
+   "state": "on"
+  },
+  {
+   "entity_id": "binary_sensor.test_room_valve",
+   "state": "on"
+  },
+  {
+   "entity_id": "climate.test_room",
+   "state": "off"
+  },
+  {
+   "entity_id": "cover.test_room_blind",
+   "state": "open"
+  },
+  {
+   "entity_id": "sensor.test_hall_temperature",
+   "state": "20.8"
+  },
+  {
+   "entity_id": "sensor.test_outdoor_temperature",
+   "state": "4.0"
+  },
+  {
+   "entity_id": "sensor.test_room_air_temperature",
+   "state": "20.2"
+  },
+  {
+   "entity_id": "weather.test_home",
+   "state": "partlycloudy"
+  }
+ ],
+ "history": {
+  "binary_sensor.test_room_valve": [
+   {
+    "a": {},
+    "lu": 1794808800.0,
+    "s": "on"
+   },
+   {
+    "a": {},
+    "lu": 1794814200.0,
+    "s": "off"
+   },
+   {
+    "a": {},
+    "lu": 1794817800.0,
+    "s": "on"
+   }
+  ],
+  "climate.test_room": [
+   {
+    "a": {
+     "current_temperature": 19.6,
+     "friendly_name": "Test room",
+     "hvac_action": "heating",
+     "hvac_modes": [
+      "off",
+      "heat"
+     ],
+     "max_temp": 35,
+     "min_temp": 7,
+     "temperature": 20.0
+    },
+    "lu": 1794808800.0,
+    "s": "heat"
+   },
+   {
+    "a": {
+     "current_temperature": 19.8,
+     "friendly_name": "Test room",
+     "hvac_action": "heating",
+     "hvac_modes": [
+      "off",
+      "heat"
+     ],
+     "max_temp": 35,
+     "min_temp": 7,
+     "temperature": 21.5
+    },
+    "lc": 1794807000.0,
+    "lu": 1794810600.0,
+    "s": "heat"
+   },
+   {
+    "a": {
+     "current_temperature": 20.4,
+     "friendly_name": "Test room",
+     "hvac_action": "off",
+     "hvac_modes": [
+      "off",
+      "heat"
+     ],
+     "max_temp": 35,
+     "min_temp": 7,
+     "temperature": 21.5
+    },
+    "lu": 1794814200.0,
+    "s": "off"
+   },
+   {
+    "a": {
+     "current_temperature": 20.1,
+     "friendly_name": "Test room",
+     "hvac_action": "heating",
+     "hvac_modes": [
+      "off",
+      "heat"
+     ],
+     "max_temp": 35,
+     "min_temp": 7,
+     "temperature": 21.5
+    },
+    "lu": 1794817800.0,
+    "s": "heat"
+   },
+   {
+    "a": {
+     "friendly_name": "Test room"
+    },
+    "lu": 1794820800.0,
+    "s": "unavailable"
+   },
+   {
+    "a": {
+     "current_temperature": 20.3,
+     "friendly_name": "Test room",
+     "hvac_action": "idle",
+     "hvac_modes": [
+      "off",
+      "heat"
+     ],
+     "max_temp": 35,
+     "min_temp": 7,
+     "temperature": 21.5
+    },
+    "lu": 1794820920.0,
+    "s": "heat"
+   },
+   {
+    "a": {
+     "current_temperature": 20.6,
+     "friendly_name": "Test room",
+     "hvac_action": "off",
+     "hvac_modes": [
+      "off",
+      "heat"
+     ],
+     "max_temp": 35,
+     "min_temp": 7,
+     "temperature": 21.5
+    },
+    "lu": 1794823200.0,
+    "s": "off"
+   }
+  ],
+  "cover.test_room_blind": [
+   {
+    "a": {
+     "current_position": 0
+    },
+    "lu": 1794808800.0,
+    "s": "closed"
+   },
+   {
+    "a": {
+     "current_position": 100
+    },
+    "lu": 1794812400.0,
+    "s": "open"
+   }
+  ],
+  "sensor.test_hall_temperature": [
+   {
+    "a": {
+     "unit_of_measurement": "\u00b0C"
+    },
+    "lu": 1794808800.0,
+    "s": "20.8"
+   }
+  ],
+  "sensor.test_outdoor_temperature": [
+   {
+    "a": {
+     "unit_of_measurement": "\u00b0C"
+    },
+    "lu": 1794808800.0,
+    "s": "3.1"
+   },
+   {
+    "a": {},
+    "lu": 1794823200.0,
+    "s": "unavailable"
+   },
+   {
+    "a": {},
+    "lu": 1794826800.0,
+    "s": "4.0"
+   }
+  ],
+  "sensor.test_room_air_temperature": [
+   {
+    "a": {
+     "device_class": "temperature",
+     "unit_of_measurement": "\u00b0C"
+    },
+    "lu": 1794808800.0,
+    "s": "19.5"
+   },
+   {
+    "a": {},
+    "lu": 1794810600.0,
+    "s": "19.9"
+   },
+   {
+    "a": {},
+    "lu": 1794826800.0,
+    "s": "20.2"
+   }
+  ],
+  "weather.test_home": [
+   {
+    "a": {
+     "cloud_coverage": 90,
+     "temperature": 3.0
+    },
+    "lu": 1794808800.0,
+    "s": "cloudy"
+   },
+   {
+    "a": {
+     "cloud_coverage": 40,
+     "temperature": 3.5
+    },
+    "lu": 1794812400.0,
+    "s": "partlycloudy"
+   }
+  ]
+ },
+ "logbook": [
+  {
+   "context_user_id": "0123456789abcdef0123456789abcdef",
+   "entity_id": "climate.test_room",
+   "state": "off",
+   "when": 1794814200.0
+  },
+  {
+   "context_id": "01M8KFP2FQWPEABRFV85CW6JPW",
+   "domain": "automation",
+   "entity_id": "automation.morning_heat",
+   "message": "triggered",
+   "name": "Morning heat",
+   "source": null,
+   "when": 1794817800.0
+  },
+  {
+   "context_domain": "automation",
+   "context_entity_id": "automation.morning_heat",
+   "context_event_type": "automation_triggered",
+   "context_message": "triggered",
+   "context_name": "Morning heat",
+   "entity_id": "climate.test_room",
+   "state": "heat",
+   "when": 1794817800.0
+  },
+  {
+   "entity_id": "climate.test_room",
+   "state": "unavailable",
+   "when": 1794820800.0
+  },
+  {
+   "entity_id": "climate.test_room",
+   "state": "heat",
+   "when": 1794820920.0
+  },
+  {
+   "entity_id": "climate.test_room",
+   "state": "off",
+   "when": 1794823200.0
+  }
+ ],
+ "start": "2026-11-16T06:00:00+00:00"
+}

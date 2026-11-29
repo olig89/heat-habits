@@ -1,0 +1,31 @@
+{
+  "hub": {
+    "outdoor": "sensor.test_outdoor_temperature",
+    "weather": "weather.test_home"
+  },
+  "rooms": [
+    {
+      "room_id": "test_room",
+      "name": "Test room",
+      "climate": "climate.test_room",
+      "temperature_sources": ["sensor.test_room_air_temperature"],
+      "covers": ["cover.test_room_blind"],
+      "heating_state": "binary_sensor.test_room_valve",
+      "neighbours": ["hall"],
+      "heating_type": "radiators"
+    }
+  ],
+  "areas": {
+    "hall": ["sensor.test_hall_temperature"]
+  },
+  "reports": [
+    {
+      "room_id": "test_room",
+      "feeling": "too_cold",
+      "made_at": "2026-11-16T12:00:00+00:00",
+      "start": "2026-11-16T06:00:00+00:00",
+      "end": "2026-11-16T12:00:00+00:00",
+      "user_id": "0123456789abcdef0123456789abcdef"
+    }
+  ]
+}
