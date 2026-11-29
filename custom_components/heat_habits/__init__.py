@@ -57,6 +57,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     entry.async_on_unload(async_at_started(hass, _start))
 
+    from .entity import async_migrate_entity_ids
+
+    async_migrate_entity_ids(hass, entry, runtime.rooms.values())  # v0.1.0 ids -> <area>_heat_habits_<key>
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
     return True

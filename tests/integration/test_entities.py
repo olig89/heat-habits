@@ -53,37 +53,37 @@ async def setup(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> tuple[Mo
 
 
 def _preferred(hass: HomeAssistant, room: str = "bathroom") -> float:
-    return hass.states.get(f"sensor.{room}_suggested_setpoint").attributes["preferred_feels_like"]
+    return hass.states.get(f"sensor.{room}_heat_habits_suggested_setpoint").attributes["preferred_feels_like"]
 
 
 async def test_room_entities(hass: HomeAssistant, setup) -> None:
     entry, runtime = setup
-    temp = hass.states.get("sensor.bathroom_temperature")
+    temp = hass.states.get("sensor.bathroom_heat_habits_temperature")
     assert float(temp.state) == pytest.approx(20.4, abs=0.2)
     assert temp.attributes["unit_of_measurement"] == "°C"
     assert {s["entity_id"] for s in temp.attributes["sources"]} == {"climate.bathroom", "sensor.bathroom_air"}
-    feels = hass.states.get("sensor.bathroom_feels_like")
+    feels = hass.states.get("sensor.bathroom_heat_habits_feels_like")
     assert feels.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE)
     assert feels.attributes["parts"]
-    setpoint = hass.states.get("sensor.bathroom_suggested_setpoint")
+    setpoint = hass.states.get("sensor.bathroom_heat_habits_suggested_setpoint")
     assert 16.0 <= float(setpoint.state) <= 26.0
     assert setpoint.attributes["explanation"]
     assert setpoint.attributes["slot"] == "weekday 07:00"
     assert len(setpoint.attributes["reasons"]) <= 3
-    assert hass.states.get("sensor.bathroom_heating_effect").state == "unknown"
-    assert hass.states.get("sensor.bathroom_time_to_temperature").state == STATE_UNKNOWN
-    agreement = hass.states.get("sensor.bathroom_agreement")
+    assert hass.states.get("sensor.bathroom_heat_habits_heating_effect").state == "unknown"
+    assert hass.states.get("sensor.bathroom_heat_habits_time_to_temperature").state == STATE_UNKNOWN
+    agreement = hass.states.get("sensor.bathroom_heat_habits_agreement")
     assert agreement.state == STATE_UNKNOWN and agreement.attributes["n"] == 0
-    assert hass.states.get("select.bathroom_mode").state == "suggest"
+    assert hass.states.get("select.bathroom_heat_habits_mode").state == "suggest"
     for b in ("too_cold", "just_right", "too_warm", "reset_learning"):
-        assert hass.states.get(f"button.bathroom_{b}") is not None
+        assert hass.states.get(f"button.bathroom_heat_habits_{b}") is not None
 
     # One device per room, attached to the room's subentry.
     sub = next(s for s in entry.subentries.values() if s.unique_id == "bathroom")
-    reg = er.async_get(hass).async_get("sensor.bathroom_temperature")
+    reg = er.async_get(hass).async_get("sensor.bathroom_heat_habits_temperature")
     assert reg.config_subentry_id == sub.subentry_id
     device = dr.async_get(hass).async_get(reg.device_id)
-    assert device.name == "Bathroom"
+    assert device.name == "Bathroom Heat Habits"
     try:  # newer HA: a device belongs to one entry and subentry
         assert device.config_subentry_id == sub.subentry_id
     except AttributeError:  # HA 2026.9
@@ -96,15 +96,15 @@ async def test_buttons_report_and_reset_one_room(hass: HomeAssistant, setup) -> 
     hass.bus.async_listen("logbook_entry", logged.append)
     before = _preferred(hass)
 
-    await hass.services.async_call("button", "press", {"entity_id": "button.bathroom_too_cold"}, blocking=True)
-    await hass.services.async_call("button", "press", {"entity_id": "button.study_too_cold"}, blocking=True)
+    await hass.services.async_call("button", "press", {"entity_id": "button.bathroom_heat_habits_too_cold"}, blocking=True)
+    await hass.services.async_call("button", "press", {"entity_id": "button.study_heat_habits_too_cold"}, blocking=True)
     await hass.async_block_till_done()
     assert _preferred(hass) > before  # the next suggestion moved at once
     assert len(runtime.engines["bathroom"].reports) == len(runtime.engines["study"].reports) == 1
     assert logged[0].data["message"] == "reported too cold"
-    assert logged[0].data["entity_id"] == "sensor.bathroom_suggested_setpoint"
+    assert logged[0].data["entity_id"] == "sensor.bathroom_heat_habits_suggested_setpoint"
 
-    await hass.services.async_call("button", "press", {"entity_id": "button.bathroom_reset_learning"}, blocking=True)
+    await hass.services.async_call("button", "press", {"entity_id": "button.bathroom_heat_habits_reset_learning"}, blocking=True)
     await hass.async_block_till_done()
     assert runtime.engines["bathroom"].reports == ()
     assert len(runtime.engines["study"].reports) == 1  # the other room keeps its learning
@@ -143,11 +143,11 @@ async def test_mode_off_stops_the_room(
 ) -> None:
     entry, runtime = setup
     await hass.services.async_call("select", "select_option",
-                                   {"entity_id": "select.bathroom_mode", "option": "off"}, blocking=True)
+                                   {"entity_id": "select.bathroom_heat_habits_mode", "option": "off"}, blocking=True)
     await hass.async_block_till_done()
-    assert hass.states.get("sensor.bathroom_temperature").state == STATE_UNAVAILABLE
-    assert hass.states.get("button.bathroom_too_cold").state == STATE_UNAVAILABLE
-    assert hass.states.get("sensor.study_temperature").state != STATE_UNAVAILABLE
+    assert hass.states.get("sensor.bathroom_heat_habits_temperature").state == STATE_UNAVAILABLE
+    assert hass.states.get("button.bathroom_heat_habits_too_cold").state == STATE_UNAVAILABLE
+    assert hass.states.get("sensor.study_heat_habits_temperature").state != STATE_UNAVAILABLE
     with pytest.raises(ServiceValidationError):
         await hass.services.async_call(DOMAIN, "report_comfort", {"room": "bathroom", "feeling": "too_cold"},
                                        blocking=True)
@@ -166,13 +166,13 @@ async def test_mode_off_stops_the_room(
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done(wait_background_tasks=True)
     runtime = entry.runtime_data
-    assert hass.states.get("select.bathroom_mode").state == "off"
-    assert hass.states.get("sensor.bathroom_temperature").state == STATE_UNAVAILABLE
+    assert hass.states.get("select.bathroom_heat_habits_mode").state == "off"
+    assert hass.states.get("sensor.bathroom_heat_habits_temperature").state == STATE_UNAVAILABLE
 
     await hass.services.async_call("select", "select_option",
-                                   {"entity_id": "select.bathroom_mode", "option": "suggest"}, blocking=True)
+                                   {"entity_id": "select.bathroom_heat_habits_mode", "option": "suggest"}, blocking=True)
     await hass.async_block_till_done()
-    assert hass.states.get("sensor.bathroom_temperature").state != STATE_UNAVAILABLE
+    assert hass.states.get("sensor.bathroom_heat_habits_temperature").state != STATE_UNAVAILABLE
     later = hour + timedelta(hours=1)
     freezer.move_to(later)
     async_fire_time_changed(hass, later)
@@ -194,4 +194,4 @@ async def test_lessons_go_to_the_logbook(hass: HomeAssistant, freezer: FrozenDat
     assert [e.data["message"] for e in logged] == [
         "learnt 21.5 °C for weekday 07:00 (changed in the app from 20)"]
     assert logged[0].data["name"] == "Study"
-    assert logged[0].data["entity_id"] == "sensor.study_suggested_setpoint"
+    assert logged[0].data["entity_id"] == "sensor.study_heat_habits_suggested_setpoint"
