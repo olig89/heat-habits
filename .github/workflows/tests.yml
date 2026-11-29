@@ -1,0 +1,48 @@
+name: Tests
+
+# Ready PRs only: drafts skip, and nothing runs on push to main (merges are
+# already-green PR heads). Docs-only changes run nothing.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+    paths-ignore: ['docs/**', '**/*.md']
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    # Plain Python, no Home Assistant installed: core/ must work without it.
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: pip install -r requirements_core.txt
+      - name: core/ must not import Home Assistant
+        run: |
+          if grep -rnE "^\s*(from|import)\s+homeassistant" custom_components/heat_habits/core; then
+            echo "core/ imports homeassistant"; exit 1
+          fi
+      - name: core imports without Home Assistant
+        run: python -c "import custom_components.heat_habits.core"
+      - name: core tests
+        run: python -m pytest -q -W ignore::pytest.PytestConfigWarning tests/core
+      # From HH-09: a replay smoke run on the synthetic fixture goes here.
+
+  ha:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements_test.txt
+      - run: pip install -r requirements_test.txt
+      - name: Home Assistant layer tests
+        run: python -m pytest -q tests/integration

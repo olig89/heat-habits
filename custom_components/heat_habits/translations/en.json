@@ -1,0 +1,13 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Heat Habits",
+        "description": "Learns each room's preferred temperature and suggests setpoints. It writes nothing to your thermostats."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Heat Habits is already set up. Add rooms to the existing entry."
+    }
+  }
+}

@@ -1,0 +1,48 @@
+"""Heat Habits: a learning thermostat that suggests setpoints that feel right.
+
+This module imports Home Assistant only inside functions (and for type hints),
+so ``custom_components.heat_habits.core`` can be imported on a machine without
+Home Assistant: importing a subpackage runs this file first.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from .const import DOMAIN
+
+if TYPE_CHECKING:
+    from homeassistant.config_entries import ConfigEntry
+    from homeassistant.core import HomeAssistant
+    from homeassistant.helpers.typing import ConfigType
+
+PLATFORMS: list[str] = []
+
+
+def _config_entry_only(config: dict[str, Any]) -> dict[str, Any]:
+    """Heat Habits is set up from the UI only; YAML under ``heat_habits:`` is ignored with a warning.
+
+    Built on first use so that importing this module needs no Home Assistant.
+    """
+    from homeassistant.helpers import config_validation as cv
+
+    return cv.config_entry_only_config_schema(DOMAIN)(config)
+
+
+CONFIG_SCHEMA = _config_entry_only
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Set up the integration (services are registered here from HH-14 on)."""
+    return True
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Set up the hub entry."""
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Unload the hub entry."""
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
