@@ -1,7 +1,12 @@
-"""The hub's runtime: its rooms' engines, their history and the store.
+"""The hub's runtime (coordinator): its rooms' engines, their history and the store.
 
-HH-12: load engines from the store, bootstrap new rooms from recorder history, keep the 15-min
-history topped up. The engines hold all the logic (``core/engine.py``); this only feeds them.
+- Start-up (HH-12): load engines from the store, read the recorder, fit new rooms on it.
+- Live (HH-13): every state change of a used entity becomes a raw row (a thermostat's with its
+  source from the event's context: app, wall or automation); hourly each room's
+  ``hourly_step`` runs, nightly its ``nightly_refit``, both in executor jobs and one at a time;
+  the 15-min history is topped up and the store saved (debounced).
+
+The engines hold all the logic (``core/engine.py``); this only feeds them.
 
 History for a room is built from snapshot rows (``core/api.md``): stored 15-min quarters for what
 the recorder no longer has, then raw rows (from the recorder at start-up, live afterwards), all
@@ -14,26 +19,38 @@ reads local time itself from ``HubConfig.tz``.
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, Event, EventStateChangedData, HomeAssistant, State, callback
+from homeassistant.helpers.event import (
+    async_track_state_change_event,
+    async_track_time_change,
+    async_track_utc_time_change,
+)
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from .configs import hub_config, neighbour_areas, room_configs, used_entities
+from .const import DOMAIN
 from .core.engine import RoomEngine
+from .core.series import classify_context
 from .core.snapshot import Snapshot, build_snapshot
-from .core.types import HubConfig, RoomConfig, RoomState
-from .recorder_adapter import Bootstrap, async_read_rows
+from .core.types import HubConfig, Lesson, RoomConfig, RoomState
+from .recorder_adapter import Bootstrap, async_read_rows, state_to_row
 from .storage import KEEP, HabitsStore
 
 _LOGGER = logging.getLogger(__name__)
 
 Rows = dict[str, list[dict[str, Any]]]
 HOLD = timedelta(seconds=1)
+STEP_SPAN = timedelta(days=15)  # an hourly step's history: 24 h + lag, and 14 days for agreement and the default
+RAW_KEEP = STEP_SPAN            # raw rows kept in memory; older history is in the 15-min store
+NIGHTLY = {"hour": 3, "minute": 30, "second": 0}  # local time
 
 
 def _time(row: Mapping[str, Any]) -> datetime:
@@ -53,8 +70,29 @@ def merge_rows(stored: Mapping[str, Sequence[dict[str, Any]]],
     return out
 
 
+def trim_rows(rows: list[dict[str, Any]], before: datetime) -> list[dict[str, Any]]:
+    """Rows from ``before`` on, plus the one in force at ``before``."""
+    i = 0
+    while i + 1 < len(rows) and _time(rows[i + 1]) <= before:
+        i += 1
+    return rows[i:]
+
+
+def live_row(entity_id: str, state: State | None, time: datetime) -> dict[str, Any]:
+    """A state-change event's new state as a snapshot row. A thermostat's carries its source,
+    classified from the event's context (``series.classify_context``)."""
+    if state is None:  # the entity was removed
+        return {"time": time, "state": "unavailable"}
+    row = state_to_row(entity_id, state)
+    if entity_id.startswith("climate."):
+        ctx = state.context
+        row["context"] = classify_context(user_id=ctx.user_id, parent_id=ctx.parent_id).value
+        row["user_id"] = ctx.user_id
+    return row
+
+
 class HeatHabitsRuntime:
-    """One hub entry's rooms, engines and store."""
+    """One hub entry's rooms, engines, live history and store."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self.hass = hass
@@ -69,15 +107,22 @@ class HeatHabitsRuntime:
         self.raw: Rows = {}  # recent raw rows per entity (recorder at start-up, then live)
         self.bootstrap: dict[str, Any] = {}
         self.bootstrapped = False
+        self.coordinator: DataUpdateCoordinator[dict[str, RoomState | None]] = DataUpdateCoordinator(
+            hass, _LOGGER, config_entry=entry, name=DOMAIN, update_interval=None)
+        self.lesson_listeners: list[Callable[[RoomConfig, tuple[Lesson, ...]], None]] = []
+        self._live: Rows = {}  # changes seen before the recorder has been read
+        self._lock = asyncio.Lock()
+        self._unsubs: list[CALLBACK_TYPE] = []
+        self._closed = False
 
     @property
     def duty_entities(self) -> set[str]:
         return {r.heating_state for r in self.rooms.values() if r.heating_state}
 
-    # --- loading -------------------------------------------------------------------------
+    # --- loading and unloading -----------------------------------------------------------
 
     async def async_load(self) -> None:
-        """Load the store, forget removed rooms, restore engines."""
+        """Load the store, forget removed rooms, restore engines, start listening for changes."""
         await self.store.async_load()
         if self.store.prune(set(self.rooms), self.entities):
             await self.store.async_save()
@@ -91,9 +136,46 @@ class HeatHabitsRuntime:
                     _LOGGER.exception("Could not restore what %s learnt; starting it afresh", room.name)
             self.engines[room_id] = engine or RoomEngine(room, self.hub)
             self.states[room_id] = self.engines[room_id].last_state
+        if self.entities:
+            self._unsubs.append(async_track_state_change_event(self.hass, sorted(self.entities), self._on_change))
 
     def is_new(self, room_id: str) -> bool:
         return "bootstrapped" not in self.store.room(room_id)
+
+    async def async_shutdown(self) -> None:
+        """Stop listening and the schedules, let a running step finish, save."""
+        self._closed = True
+        for unsub in self._unsubs:
+            unsub()
+        self._unsubs.clear()
+        async with self._lock:
+            await self.store.async_save()
+
+    # --- live ----------------------------------------------------------------------------
+
+    @callback
+    def _on_change(self, event: Event[EventStateChangedData]) -> None:
+        entity_id = event.data["entity_id"]
+        new = event.data["new_state"]
+        row = live_row(entity_id, new, new.last_updated if new else event.time_fired)
+        target = self.raw if self.bootstrapped else self._live
+        target.setdefault(entity_id, []).append(row)
+
+    def _merge_live(self) -> None:
+        """After what the recorder returned: each entity's current state (if newer; the recorder
+        may be off or exclude it), then the changes seen while it was being read."""
+        for entity_id in self.entities:
+            if (state := self.hass.states.get(entity_id)) is not None:
+                self._live.setdefault(entity_id, []).insert(0, live_row(entity_id, state, state.last_updated))
+        for entity_id, rows in self._live.items():
+            have = self.raw.setdefault(entity_id, [])
+            for r in sorted(rows, key=_time):
+                if not have or _time(r) > _time(have[-1]):
+                    have.append(r)
+        self._live = {}
+
+    def _trim_raw(self, before: datetime) -> None:
+        self.raw = {e: trim_rows(rows, before) for e, rows in self.raw.items()}
 
     # --- history -------------------------------------------------------------------------
 
@@ -117,7 +199,7 @@ class HeatHabitsRuntime:
         """Everything known from ``now - span`` to ``now``: stored quarters, then raw rows."""
         start = now - span
         rows = merge_rows(self.store.rows(self.entities), self.raw)
-        rows = {e: [r for r in rs if _time(r) <= now] for e, rs in rows.items()}
+        rows = {e: trim_rows([r for r in rs if _time(r) <= now], start) for e, rs in rows.items()}
         # Values hold until the snapshot's end: it ends just after now, so the readings at now are known.
         return build_snapshot(self.hub, list(self.rooms.values()), rows, areas=self.areas, start=start,
                               end=now + HOLD)
@@ -125,25 +207,34 @@ class HeatHabitsRuntime:
     # --- bootstrap -----------------------------------------------------------------------
 
     async def async_bootstrap(self, now: datetime | None = None) -> None:
-        """Read the recorder, store its history as quarters, fit new rooms on it, take a step."""
+        """Read the recorder, store its history as quarters, fit new rooms on it, take a step;
+        then start the hourly and nightly schedules."""
         try:
-            await self._async_bootstrap(now or dt_util.utcnow())
+            async with self._lock:
+                await self._async_bootstrap(now or dt_util.utcnow())
         except Exception:  # never take Home Assistant's start down with it
             _LOGGER.exception("Heat Habits could not start learning")
             self.bootstrap["error"] = True
+            self._merge_live()
+            self.bootstrapped = True
+        if self._closed:  # unloaded meanwhile
+            return
+        self._unsubs.append(async_track_utc_time_change(self.hass, self._on_hour, minute=0, second=0))
+        self._unsubs.append(async_track_time_change(self.hass, self._on_night, **NIGHTLY))
+        self._publish()
 
     async def _async_bootstrap(self, now: datetime) -> None:
         await self.async_read_recorder(now)
+        self._merge_live()
+        self.bootstrapped = True
         snap = await self.hass.async_add_executor_job(self.snapshot, now)
         self.store.add_history(snap, through=now, duty_entities=self.duty_entities)
         for room_id in self.rooms:
             new = self.is_new(room_id)
             state, saved = await self.hass.async_add_executor_job(self._bootstrap_room, room_id, snap, now, new)
-            self.states[room_id] = state
-            self.store.room(room_id)["engine"] = saved
+            self._stepped(room_id, state, saved)
             if new:
                 self.store.room(room_id)["bootstrapped"] = now.isoformat()
-        self.bootstrapped = True
         await self.store.async_save()
 
     def _bootstrap_room(self, room_id: str, snap: Snapshot, now: datetime,
@@ -154,3 +245,55 @@ class HeatHabitsRuntime:
         if new:
             engine.nightly_refit(now, history)
         return engine.hourly_step(now, history), engine.to_dict()
+
+    # --- schedules -----------------------------------------------------------------------
+
+    async def _on_hour(self, now: datetime) -> None:
+        await self.async_step(dt_util.as_utc(now).replace(minute=0, second=0, microsecond=0))
+
+    async def _on_night(self, now: datetime) -> None:
+        await self.async_refit(dt_util.as_utc(now).replace(second=0, microsecond=0))
+
+    async def async_step(self, now: datetime | None = None, room_ids: Sequence[str] | None = None) -> None:
+        """An hourly step for the rooms (all by default), then store and publish. Also used right
+        after a report or a reset (the engine allows steps off the hour)."""
+        now = now or dt_util.utcnow()
+        async with self._lock:
+            snap = await self.hass.async_add_executor_job(self.snapshot, now, STEP_SPAN)
+            for room_id in room_ids if room_ids is not None else list(self.rooms):
+                state, saved = await self.hass.async_add_executor_job(self._step_room, room_id, snap, now)
+                self._stepped(room_id, state, saved)
+            self.store.add_history(snap, through=now, duty_entities=self.duty_entities)
+            self._trim_raw(now - RAW_KEEP)
+            self.store.schedule_save()
+        self._publish()
+
+    def _step_room(self, room_id: str, snap: Snapshot, now: datetime) -> tuple[RoomState, dict[str, Any]]:
+        engine = self.engines[room_id]
+        return engine.hourly_step(now, snap.room_history(room_id)), engine.to_dict()
+
+    async def async_refit(self, now: datetime | None = None) -> None:
+        """The nightly refit on everything kept (90 days), in executor jobs."""
+        now = now or dt_util.utcnow()
+        async with self._lock:
+            snap = await self.hass.async_add_executor_job(self.snapshot, now)
+            for room_id in list(self.rooms):
+                saved = await self.hass.async_add_executor_job(self._refit_room, room_id, snap, now)
+                self.store.room(room_id)["engine"] = saved
+            self.store.schedule_save()
+
+    def _refit_room(self, room_id: str, snap: Snapshot, now: datetime) -> dict[str, Any]:
+        engine = self.engines[room_id]
+        engine.nightly_refit(now, snap.room_history(room_id))
+        return engine.to_dict()
+
+    def _stepped(self, room_id: str, state: RoomState, saved: dict[str, Any]) -> None:
+        self.states[room_id] = state
+        self.store.room(room_id)["engine"] = saved
+        if state.new_lessons:
+            for listener in self.lesson_listeners:
+                listener(self.rooms[room_id], state.new_lessons)
+
+    @callback
+    def _publish(self) -> None:
+        self.coordinator.async_set_updated_data(dict(self.states))
