@@ -50,7 +50,7 @@ Sunshine comes from [Open-Meteo](https://open-meteo.com/) (free, no account), in
 1. In HACS, open the menu › **Custom repositories** and add `https://github.com/olig89/heat-habits` as an **Integration**.
 2. Download **Heat Habits** and restart Home Assistant.
 3. **Settings › Devices & services › Add integration › Heat Habits.** Pick your outdoor temperature sensor; the rest is optional.
-4. On the Heat Habits entry, **Add room** and pick an area. Its thermostat and thermometers are filled in; say which way its main windows face, how much glass it has, the kind of heating and the room type.
+4. On the Heat Habits entry, **Add room** and pick an area. Its thermostat and thermometers are filled in. Add a row for each wall with windows (the way it faces and how much glass it has; a corner room has two), then say the kind of heating and the room type.
 
 Each room becomes a device, "*Area* Heat Habits", with the entities above, so their ids stay clear of the room's own sensors: `sensor.bathroom_heat_habits_temperature`, `sensor.bathroom_heat_habits_feels_like`, `sensor.bathroom_heat_habits_suggested_setpoint`, `select.bathroom_heat_habits_mode`, `button.bathroom_heat_habits_too_cold`, and so on.
 

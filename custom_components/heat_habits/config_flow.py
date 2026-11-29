@@ -39,6 +39,8 @@ from homeassistant.helpers.selector import (
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
+    ObjectSelector,
+    ObjectSelectorConfig,
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
@@ -55,6 +57,7 @@ from .const import (
     CONF_FLOOR_PROBE,
     CONF_FLOW_TEMPERATURE,
     CONF_GLASS,
+    CONF_WINDOWS,
     CONF_HEATING_STATE,
     CONF_HEATING_TYPE,
     CONF_HUMIDITY,
@@ -84,7 +87,7 @@ from .const import (
     OPTION_KEYS,
     SUBENTRY_ROOM,
 )
-from .core.types import GlassAmount, HeatingType, RoomConfig, RoomType, ThermostatSensor
+from .core.types import Compass, GlassAmount, HeatingType, RoomConfig, RoomType, ThermostatSensor
 
 # RoomConfig fields the room screen does not store: the limits come from the hub's options.
 _NOT_STORED = OPTION_KEYS
@@ -148,6 +151,7 @@ class HeatHabitsConfigFlow(ConfigFlow, domain=DOMAIN):
     """Create the Heat Habits hub."""
 
     VERSION = 1
+    MINOR_VERSION = 2  # 1.2: rooms keep their windows as a list of walls (HH-23b)
 
     @staticmethod
     @callback
@@ -221,6 +225,61 @@ def _facade_key(bearing: float | None) -> str:
     return min(FACADES, key=lambda k: abs(((FACADES[k] - bearing) + 180) % 360 - 180))
 
 
+def _windows_selector() -> ObjectSelector:
+    """One row per wall with windows: the direction it faces and how much glass it has."""
+    return ObjectSelector(ObjectSelectorConfig(
+        multiple=True,
+        label_field="direction",
+        fields={
+            "direction": {"label": "Faces", "required": True,
+                          "selector": _choice("direction", [c.value for c in Compass]).serialize()["selector"]},
+            "glass": {"label": "Glass", "required": True,
+                      "selector": _choice(CONF_GLASS, [g.value for g in GlassAmount]).serialize()["selector"]},
+        },
+    ))
+
+
+def windows_from_input(rows: Any) -> tuple[tuple[Compass, GlassAmount], ...] | None:
+    """The form's window rows as RoomConfig.windows; None when a row is invalid or a direction
+    appears twice."""
+    out: list[tuple[Compass, GlassAmount]] = []
+    for row in rows or ():
+        if isinstance(row, dict):
+            direction, glass = row.get("direction"), row.get("glass", GlassAmount.MEDIUM.value)
+        elif isinstance(row, (list, tuple)) and len(row) == 2:
+            direction, glass = row
+        else:
+            return None
+        try:
+            wall = (Compass(direction), GlassAmount(glass))
+        except ValueError:
+            return None
+        if any(w[0] is wall[0] for w in out):
+            return None
+        out.append(wall)
+    return tuple(out)
+
+
+def windows_from_data(data: Mapping[str, Any]) -> list[dict[str, str]]:
+    """Stored room data's window walls as form rows. A room from before HH-23 (``facade`` +
+    ``glass``, no ``windows``) becomes one row."""
+    rows = [{"direction": d, "glass": g} for d, g in data.get(CONF_WINDOWS) or ()]
+    if not rows and data.get(CONF_FACADE) is not None:
+        rows = [{"direction": _facade_key(data[CONF_FACADE]),
+                 "glass": data.get(CONF_GLASS) or GlassAmount.MEDIUM.value}]
+    return rows
+
+
+def migrate_room_windows(data: Mapping[str, Any]) -> dict[str, Any] | None:
+    """A room from before HH-23 with its facade + glass as one window wall, or None if there is
+    nothing to move."""
+    if data.get(CONF_WINDOWS) or data.get(CONF_FACADE) is None:
+        return None
+    rows = windows_from_data(data)
+    return {**data, CONF_WINDOWS: [[r["direction"], r["glass"]] for r in rows], CONF_FACADE: None,
+            CONF_GLASS: GlassAmount.MEDIUM.value}
+
+
 def _room_schema(values: Mapping[str, Any], *, climates: list[str]) -> vol.Schema:
     return vol.Schema({
         vol.Required(CONF_CLIMATE, default=values.get(CONF_CLIMATE, vol.UNDEFINED)):
@@ -239,10 +298,7 @@ def _room_schema(values: Mapping[str, Any], *, climates: list[str]) -> vol.Schem
             _entity(["binary_sensor", "sensor", "switch", "valve", "number", "input_boolean"]),
         _optional(CONF_OCCUPANCY, values.get(CONF_OCCUPANCY)): _entity(["binary_sensor", "input_boolean"]),
         _optional(CONF_NEIGHBOURS, values.get(CONF_NEIGHBOURS)): AreaSelector(AreaSelectorConfig(multiple=True)),
-        vol.Required(CONF_FACADE, default=values.get(CONF_FACADE, FACADE_NONE)):
-            _choice(CONF_FACADE, [FACADE_NONE, *FACADES]),
-        vol.Required(CONF_GLASS, default=values.get(CONF_GLASS, GlassAmount.MEDIUM.value)):
-            _choice(CONF_GLASS, [g.value for g in GlassAmount]),
+        _optional(CONF_WINDOWS, values.get(CONF_WINDOWS)): _windows_selector(),
         vol.Required(CONF_HEATING_TYPE, default=values.get(CONF_HEATING_TYPE, HeatingType.RADIATORS.value)):
             _choice(CONF_HEATING_TYPE, [h.value for h in HeatingType]),
         vol.Required(CONF_ROOM_TYPE, default=values.get(CONF_ROOM_TYPE, RoomType.LIVING.value)):
@@ -270,7 +326,8 @@ def _room_from_input(hass: HomeAssistant, area_id: str, name: str,
         return None, {CONF_TEMPERATURE_SOURCES: "no_temperature"}
     if reference is not None and reference not in sources:
         return None, {CONF_REFERENCE_SENSOR: "reference_not_source"}
-    facade = values.get(CONF_FACADE, FACADE_NONE)
+    if (windows := windows_from_input(values.get(CONF_WINDOWS))) is None:
+        return None, {CONF_WINDOWS: "invalid_windows"}
     room = RoomConfig(
         room_id=area_id,
         name=name,
@@ -285,8 +342,7 @@ def _room_from_input(hass: HomeAssistant, area_id: str, name: str,
         heating_state=values.get(CONF_HEATING_STATE),
         occupancy=values.get(CONF_OCCUPANCY),
         neighbours=tuple(a for a in values.get(CONF_NEIGHBOURS, ()) if a != area_id),
-        facade=None if facade == FACADE_NONE else FACADES[facade],
-        glass=GlassAmount(values.get(CONF_GLASS, GlassAmount.MEDIUM)),
+        windows=windows,  # facade and glass are left at their defaults: windows replaces them
         heating_type=HeatingType(values.get(CONF_HEATING_TYPE, HeatingType.RADIATORS)),
         room_type=RoomType(values.get(CONF_ROOM_TYPE, RoomType.LIVING)),
     )
@@ -298,8 +354,8 @@ def _room_from_input(hass: HomeAssistant, area_id: str, name: str,
 
 def _form_values(data: Mapping[str, Any]) -> dict[str, Any]:
     """Stored room data as the form's values."""
-    values = dict(data)
-    values[CONF_FACADE] = _facade_key(data.get(CONF_FACADE))
+    values = {k: v for k, v in data.items() if k not in (CONF_FACADE, CONF_GLASS)}
+    values[CONF_WINDOWS] = windows_from_data(data)
     return values
 
 

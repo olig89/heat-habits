@@ -9,8 +9,9 @@ import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from homeassistant import config_entries
+from homeassistant.config_entries import ConfigSubentryData
 from homeassistant.core import HomeAssistant
-from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -102,8 +103,8 @@ async def _add_room(hass: HomeAssistant, entry: MockConfigEntry, area: str, **ro
     result = await _start_room(hass, entry)
     result = await hass.config_entries.subentries.async_configure(result["flow_id"], {"area": area})
     assert result["type"] is FlowResultType.FORM and result["step_id"] == "room"
-    form = {"climate": _suggested(result, "climate"), "thermostat_sensor": "air", "facade": "none",
-            "glass": "medium", "heating_type": "radiators", "room_type": "living"}
+    form = {"climate": _suggested(result, "climate"), "thermostat_sensor": "air",
+            "heating_type": "radiators", "room_type": "living"}
     form.update(room)
     return await hass.config_entries.subentries.async_configure(result["flow_id"], form)
 
@@ -170,7 +171,8 @@ async def test_add_room_prefills_from_area(hass: HomeAssistant, hub: MockConfigE
         "climate": house["climate"], "thermostat_sensor": "air",
         "temperature_sources": [house["air"], house["shelf"]], "reference_sensor": house["air"],
         "humidity": house["humidity"], "floor_probe": house["floor"],
-        "neighbours": [house["hall"], house["bathroom"]], "facade": "sw", "glass": "high",
+        "neighbours": [house["hall"], house["bathroom"]],
+        "windows": [{"direction": "sw", "glass": "high"}, {"direction": "se", "glass": "low"}],
         "heating_type": "screed_underfloor", "room_type": "bathroom",
     })
     assert result["type"] is FlowResultType.CREATE_ENTRY
@@ -185,7 +187,8 @@ async def test_add_room_prefills_from_area(hass: HomeAssistant, hub: MockConfigE
     assert room.name == "Bathroom"
     assert room.temperature_sources == (house["air"], house["shelf"])
     assert room.neighbours == (house["hall"],)  # its own area is dropped
-    assert room.facade == 225.0
+    assert [(d.value, g.value) for d, g in room.windows] == [("sw", "high"), ("se", "low")]
+    assert room.facade is None  # windows replaces the single facade
     assert room.heating_type.value == "screed_underfloor"
     assert room.room_type.value == "bathroom"
     assert room.clamp_max == 26.0
@@ -231,17 +234,19 @@ async def test_reference_must_be_a_source(hass: HomeAssistant, hub: MockConfigEn
 
 
 async def test_reconfigure_room(hass: HomeAssistant, hub: MockConfigEntry, house) -> None:
-    await _add_room(hass, hub, house["bathroom"], temperature_sources=[house["air"]], facade="s")
+    await _add_room(hass, hub, house["bathroom"], temperature_sources=[house["air"]],
+                    windows=[{"direction": "s", "glass": "medium"}])
     (subentry,) = hub.subentries.values()
 
     result = await hub.start_subentry_reconfigure_flow(hass, subentry.subentry_id)
     assert result["step_id"] == "reconfigure"
-    assert _suggested(result, "facade") == "s"
+    assert _suggested(result, "windows") == [{"direction": "s", "glass": "medium"}]
     assert _suggested(result, "temperature_sources") == [house["air"]]
 
     result = await hass.config_entries.subentries.async_configure(result["flow_id"], {
         "climate": house["climate"], "thermostat_sensor": "air",
-        "temperature_sources": [house["air"], house["shelf"]], "facade": "e", "glass": "low",
+        "temperature_sources": [house["air"], house["shelf"]],
+        "windows": [{"direction": "e", "glass": "low"}, {"direction": "n", "glass": "high"}],
         "heating_type": "radiators", "room_type": "bedroom",
     })
     assert result["type"] is FlowResultType.ABORT and result["reason"] == "reconfigure_successful"
@@ -249,7 +254,7 @@ async def test_reconfigure_room(hass: HomeAssistant, hub: MockConfigEntry, house
     assert subentry.unique_id == house["bathroom"]
     room = RoomConfig.from_dict(subentry.data)
     assert room.temperature_sources == (house["air"], house["shelf"])
-    assert room.facade == 90.0
+    assert [(d.value, g.value) for d, g in room.windows] == [("e", "low"), ("n", "high")]
     assert room.room_type.value == "bedroom"
     assert room.floor_probe is None  # cleared
 
@@ -275,3 +280,39 @@ async def test_room_changes_reload_the_entry(hass: HomeAssistant, hub: MockConfi
         await hass.async_block_till_done()
         assert reload.call_count == 3
     reload.assert_called_with(hub.entry_id)
+
+
+async def test_window_rows_are_checked(hass: HomeAssistant, hub: MockConfigEntry, house) -> None:
+    rows = [{"direction": "s", "glass": "high"}, {"direction": "s", "glass": "low"}]
+    result = await _add_room(hass, hub, house["bathroom"], windows=rows)
+    assert result["errors"] == {"windows": "invalid_windows"}  # one row per direction
+    with pytest.raises(InvalidData):  # the selector itself refuses a direction that isn't one
+        await _add_room(hass, hub, house["bathroom"], windows=[{"direction": "up", "glass": "high"}])
+
+
+async def test_old_rooms_get_their_facade_as_a_window_wall(hass: HomeAssistant, house) -> None:
+    """A room saved before HH-23 (one facade + glass) is migrated to one window wall."""
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="Heat Habits", data=dict(HUB), version=1, minor_version=1,
+        options={"clamp_min": 16.0, "clamp_max": 26.0, "step": 0.5, "open_meteo": False},
+        subentries_data=[
+            ConfigSubentryData(data={"room_id": "old", "name": "Old", "climate": house["climate"],
+                                     "facade": 225.0, "glass": "high"},
+                               subentry_type=SUBENTRY_ROOM, title="Old", unique_id="old"),
+            ConfigSubentryData(data={"room_id": "plain", "name": "Plain", "climate": house["office_climate"]},
+                               subentry_type=SUBENTRY_ROOM, title="Plain", unique_id="plain"),
+        ])
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert entry.minor_version == 2
+    old = next(s for s in entry.subentries.values() if s.unique_id == "old")
+    assert old.data["windows"] == [["sw", "high"]] and old.data["facade"] is None
+    room = RoomConfig.from_dict(old.data)
+    assert [(d.value, g.value) for d, g in room.windows] == [("sw", "high")]
+    plain = next(s for s in entry.subentries.values() if s.unique_id == "plain")
+    assert "windows" not in plain.data  # nothing to move
+
+    # The reconfigure form shows the wall.
+    result = await entry.start_subentry_reconfigure_flow(hass, old.subentry_id)
+    assert _suggested(result, "windows") == [{"direction": "sw", "glass": "high"}]
