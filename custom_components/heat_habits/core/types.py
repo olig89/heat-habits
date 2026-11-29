@@ -455,6 +455,7 @@ class Suggestion(_Serial):
     lesson_count: int = 0           # lessons behind this slot
     reasons: tuple[Reason, ...] = ()  # ordered, most important first
     explanation: str = ""           # the one-line sentence
+    raw_setpoint: float | None = None  # before clamping and rounding (HH-07: replay shows small moves)
 
 
 @_frozen
