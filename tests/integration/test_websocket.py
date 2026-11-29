@@ -20,7 +20,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
 from custom_components.heat_habits.const import DOMAIN, SUBENTRY_ROOM, VERSION
-from custom_components.heat_habits.core.types import RoomConfig
+from custom_components.heat_habits.core.types import Feeling, RoomConfig
 
 ROOT = Path(__file__).resolve().parents[2] / "custom_components" / "heat_habits"
 T0 = datetime(2026, 11, 23, 15, 10, tzinfo=dt_util.UTC)
@@ -265,3 +265,38 @@ async def test_floors_and_rooms_in_home_assistants_order(hass: HomeAssistant, ha
     by_name = {r["name"]: r for r in event["rooms"]}
     assert by_name["Mid"]["floor_id"] == ground and by_name["Mid"]["icon"] == "mdi:sofa"
     assert by_name["Shed"]["floor_id"] is None
+
+
+async def test_room_detail_says_who(
+    hass: HomeAssistant, house, hass_ws_client, hass_admin_user, freezer: FrozenDateTimeFactory
+) -> None:
+    """HH-27: lessons and reports carry a name from Home Assistant's users, "At the thermostat" for a
+    change at the wall, and "Someone" without a (known) user."""
+    from homeassistant.core import Context
+
+    client = await hass_ws_client(hass)
+    runtime = house["entry"].runtime_data
+    study, climate = house["study"], house["study_climate"]
+
+    def thermostat(setpoint: float, context: Context | None = None) -> None:
+        hass.states.async_set(climate, "heat", {"temperature": setpoint, "current_temperature": 20.3,
+                                               "hvac_action": "idle"}, context=context)
+
+    freezer.move_to(T0 + timedelta(minutes=5))
+    thermostat(21.0, Context(user_id=hass_admin_user.id))  # in the app
+    freezer.move_to(T0 + timedelta(hours=2))
+    thermostat(21.5)  # at the wall: no user, no parent
+    await hass.async_block_till_done()
+    await _call(client, type="heat_habits/report", room_id=study, feeling="too_cold")  # the admin, by the page
+    await runtime.async_report(study, Feeling.TOO_WARM, user_id="no-such-user", now=T0 + timedelta(hours=3))
+    freezer.move_to(T0 + timedelta(hours=4))
+    await runtime.async_step()
+
+    detail = (await _call(client, type="heat_habits/room_detail", room_id=study))["result"]
+    lessons = {x["new"]: x for x in detail["lessons"]}
+    assert lessons[21.0]["who"] == hass_admin_user.name
+    assert lessons[21.0]["what"] == "set 21 °C (was 20)"
+    assert lessons[21.5]["who"] == "At the thermostat"
+    who = {r["feeling"]: r["who"] for r in detail["reports"]}
+    assert who == {"too_cold": hass_admin_user.name, "too_warm": "Someone"}
+    assert {r["what"] for r in detail["reports"]} == {"too cold", "too warm"}

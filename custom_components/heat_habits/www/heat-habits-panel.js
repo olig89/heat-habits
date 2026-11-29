@@ -17,8 +17,8 @@ const MODE_HELP = {
 // "Just right" stays an entity and a service value, but the page doesn't offer it (Oli, HH-26:
 // nobody reports it).
 const FEELINGS = [
-  ["too_cold", "Cold", "mdi:snowflake-thermometer"],
-  ["too_warm", "Warm", "mdi:sun-thermometer"],
+  ["too_cold", "Too cold", "mdi:snowflake-thermometer"],
+  ["too_warm", "Too warm", "mdi:sun-thermometer"],
 ];
 const ROOM_TYPE_ICON = { bathroom: "mdi:shower", bedroom: "mdi:bed", living: "mdi:sofa" };
 const FEELING_LABEL = { too_cold: "Too cold", just_right: "Just right", too_warm: "Too warm" };
@@ -88,6 +88,15 @@ function when(iso) {
   const t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   return d.toDateString() === new Date().toDateString() ? t : `${d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })} ${t}`;
 }
+// "Sun 19:20" within the last week, else "12 Nov 19:20".
+function stamp(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  const t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const recent = Date.now() - d.getTime() < 6 * 86400000;
+  return `${recent ? d.toLocaleDateString([], { weekday: "short" }) : d.toLocaleDateString([], { day: "numeric", month: "short" })} ${t}`;
+}
+
 // A floor's own icon, else Home Assistant's floor icon for its level.
 function floorIcon(f) {
   if (f.icon) return f.icon;
@@ -301,7 +310,9 @@ class HeatHabitsPanel extends HTMLElement {
   }
 
   _feelButtons(room) {
-    return `<div class="feelrow"><span class="feellabel">The room feels:</span>${FEELINGS.map(([k, label, icon]) => `<button class="btn small feel feel-${k}" data-action="feel" data-feeling="${k}" data-room="${esc(room.id)}" ${this._busy ? "disabled" : ""}><ha-icon icon="${icon}"></ha-icon> ${label}</button>`).join("")}</div>`;
+    // The label and the pair of buttons wrap as two units: on a narrow card the label takes its
+    // own line and both buttons the next, never a break inside a button.
+    return `<div class="feelrow"><span class="feellabel">The room feels:</span><span class="feelbtns">${FEELINGS.map(([k, label, icon]) => `<button class="btn small feel feel-${k}" data-action="feel" data-feeling="${k}" data-room="${esc(room.id)}" ${this._busy ? "disabled" : ""}><ha-icon icon="${icon}"></ha-icon> ${label}</button>`).join("")}</span></div>`;
   }
 
   // The area's own icon (area registry), else one for the room type.
@@ -356,7 +367,9 @@ class HeatHabitsPanel extends HTMLElement {
     const f = s?.feels_like;
     const det = this._detail[room.id];
     const back = `<div class="detailhead"><button class="btn small" data-action="back" aria-label="Back to all rooms"><ha-icon icon="mdi:arrow-left"></ha-icon> All rooms</button></div>`;
-    const head = `<div class="roomhead"><ha-icon class="areaicon" icon="${esc(this._roomIcon(room))}"></ha-icon><div class="roomname big">${esc(room.name)}</div><span class="grow"></span>${this._modeSelect(room)}</div>`;
+    const settings = this._admin ? `<button class="btn small" data-action="room-settings" data-room="${esc(room.id)}"><ha-icon icon="mdi:cog-outline"></ha-icon> Room settings</button>` : "";
+    const head = `<div class="roomhead"><ha-icon class="areaicon" icon="${esc(this._roomIcon(room))}"></ha-icon><div class="roomname big">${esc(room.name)}</div><span class="grow"></span>${this._modeSelect(room)}</div>
+      ${settings ? `<div class="row roomtools">${settings}</div>` : ""}`;
     if (!s) return `${back}<div class="card">${head}<div class="meta">${room.mode === "off" ? "Off: learning nothing, showing nothing." : "Waiting for its first step…"}</div></div>`;
     const lessons = det?.data?.lessons || [];
     const reports = det?.data?.reports || [];
@@ -398,12 +411,17 @@ class HeatHabitsPanel extends HTMLElement {
         <h2 class="inline">What it learnt</h2>
         ${det?.loading ? `<div class="meta">Loading…</div>` : ""}
         ${det?.error ? `<div class="warntext">${esc(det.error)}</div>` : ""}
-        ${det?.data ? (lessons.length ? `<ul class="activity">${lessons.map((x) => `<li><span class="t">${esc(when(x.time))}</span>${esc(x.text)}</li>`).join("")}</ul>
+        ${det?.data ? (lessons.length ? `<ul class="activity">${lessons.map((x) => `<li>${this._entry(x.who, x.time, x.what || x.text)}</li>`).join("")}</ul>
           ${det.data.lesson_count > lessons.length ? `<div class="meta">The last ${lessons.length} of ${det.data.lesson_count}.</div>` : ""}` : `<div class="meta">No lessons yet. Every change at the thermostat or in the app is one.</div>`) : ""}
         <h3>Reports</h3>
-        ${det?.data ? (reports.length ? `<ul class="activity">${reports.map((r) => `<li><span class="t">${esc(when(r.made_at))}</span>${esc(r.text)}</li>`).join("")}</ul>` : `<div class="meta">None yet.</div>`) : ""}
+        ${det?.data ? (reports.length ? `<ul class="activity">${reports.map((r) => `<li>${this._entry(r.who, r.made_at, r.what || r.text)}</li>`).join("")}</ul>` : `<div class="meta">None yet.</div>`) : ""}
       </div>
       ${s.sun_source === "open_meteo" ? `<p class="explain credit">Sunshine: ${esc(d.sunshine.credit)}.</p>` : ""}`;
+  }
+
+  // "Oli · Sun 19:20 · too cold"
+  _entry(who, iso, what) {
+    return `<b>${esc(who || "Someone")}</b> · <span class="t">${esc(stamp(iso))}</span> · ${esc(what)}`;
   }
 
   async _loadDetail(roomId, quiet) {
@@ -613,6 +631,8 @@ class HeatHabitsPanel extends HTMLElement {
     const d = this._data;
     if (t.dataset.tab) {
       ev.preventDefault();
+      this._returnTo = null;
+      this._roomDraft = this._tab === t.dataset.tab ? this._roomDraft : null;
       this._tab = t.dataset.tab;
       savePref("tab", this._tab);
       this._roomId = null;
@@ -704,19 +724,36 @@ class HeatHabitsPanel extends HTMLElement {
         this._roomDraft.windows.splice(Number(t.dataset.index), 1);
         this._render();
         break;
+      case "room-settings":
+        // Open this room's editor; Cancel or Save comes back here.
+        this._returnTo = room;
+        this._tab = "settings";
+        this._startRoomDraft(d, room);
+        break;
       case "room-cancel":
         this._roomDraft = null;
+        this._backToRoom();
         this._render();
         break;
       case "room-save": {
         const r = this._roomDraft;
         this._ws({ type: "heat_habits/save_room", area_id: r.area_id, new: r.new, room: this._roomPayload(r) },
           r.new ? `${r.name} added. It learns from the history Home Assistant kept.` : `${r.name} saved.`).then((ok) => {
-          if (ok) { this._roomDraft = null; this._render(); }
+          if (ok) { this._roomDraft = null; this._backToRoom(); this._render(); }
         });
         break;
       }
     }
+  }
+
+  // After the room editor was opened from a room's detail: back to that detail.
+  _backToRoom() {
+    const room = this._returnTo;
+    this._returnTo = null;
+    if (!room) return;
+    this._tab = "rooms";
+    this._roomId = room;
+    this._loadDetail(room, true);
   }
 
   _onChange(ev) {
@@ -808,6 +845,7 @@ const STYLES = `
   .chip.sel { font-size:13px; }
   .chip .x { font:inherit; background:none; border:none; cursor:pointer; color: var(--secondary-text-color); padding:0 2px; }
   .feelrow { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:14px; }
+  .feelbtns { display:inline-flex; flex-wrap:nowrap; gap:8px; }
   .btn.feel { white-space: nowrap; }
   .btn.feel-too_cold { border-color: var(--state-climate-cool-color, #2b9af9); color: var(--state-climate-cool-color, #2b9af9); }
   .btn.feel-too_warm { border-color: var(--state-climate-heat-color, #ff8100); color: var(--state-climate-heat-color, #ff8100); }
@@ -821,7 +859,8 @@ const STYLES = `
   td.actions { white-space:nowrap; text-align:right; }
   .activity { list-style:none; padding:0; margin:8px 0 0; font-size:13px; max-height:360px; overflow:auto; }
   .activity li { padding:4px 0; border-bottom:1px solid var(--divider-color); }
-  .activity .t { font-variant-numeric: tabular-nums; color: var(--secondary-text-color); margin-right:8px; }
+  .activity .t { font-variant-numeric: tabular-nums; color: var(--secondary-text-color); }
+  .roomtools { margin-top:0; margin-bottom:8px; }
   .detailhead { margin-bottom:12px; }
   .explain { color: var(--secondary-text-color); font-size:13px; line-height:1.45; }
   .credit { margin-top:16px; }

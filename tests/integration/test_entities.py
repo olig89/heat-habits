@@ -195,3 +195,12 @@ async def test_lessons_go_to_the_logbook(hass: HomeAssistant, freezer: FrozenDat
         "learnt 21.5 °C for weekday 07:00 (changed in the app from 20)"]
     assert logged[0].data["name"] == "Study"
     assert logged[0].data["entity_id"] == "sensor.study_heat_habits_suggested_setpoint"
+
+
+async def test_buttons_record_who_pressed(hass: HomeAssistant, setup, hass_admin_user) -> None:
+    """HH-27: a device button press records the pressing user, like the service and the page."""
+    _, runtime = setup
+    await hass.services.async_call("button", "press", {"entity_id": "button.bathroom_heat_habits_too_warm"},
+                                   blocking=True, context=Context(user_id=hass_admin_user.id))
+    (report,) = runtime.engines["bathroom"].reports
+    assert report.user_id == hass_admin_user.id

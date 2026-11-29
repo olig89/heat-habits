@@ -43,7 +43,7 @@ from .const import (
     VERSION,
 )
 from .core.open_meteo import CREDIT
-from .core.types import Feeling, RoomState
+from .core.types import ChangeSource, ComfortReport, Feeling, Lesson, RoomState
 from .entity import room_unique_id
 from .journal import lesson_message, report_message
 from .runtime import MODES, HeatHabitsRuntime
@@ -218,21 +218,61 @@ def _loaded_room(hass: HomeAssistant, connection: websocket_api.ActiveConnection
     return rt
 
 
+SOMEONE = "Someone"
+AT_THE_THERMOSTAT = "At the thermostat"
+FEELING_WORDS = {Feeling.TOO_COLD: "too cold", Feeling.JUST_RIGHT: "just right", Feeling.TOO_WARM: "too warm"}
+
+
+async def user_names(hass: HomeAssistant, user_ids: set[str | None]) -> dict[str, str]:
+    """Home Assistant's names for these user ids (its auth users); unknown ids are left out."""
+    out: dict[str, str] = {}
+    for uid in user_ids:
+        if uid and (user := await hass.auth.async_get_user(uid)) is not None and user.name:
+            out[uid] = user.name
+    return out
+
+
+def lesson_who(lesson: Lesson, names: dict[str, str]) -> str:
+    """Who made the change a lesson came from: the person, "At the thermostat", or "Someone"."""
+    if lesson.source is ChangeSource.WALL:
+        return AT_THE_THERMOSTAT
+    return names.get(lesson.user_id or "", SOMEONE)
+
+
+def _num(v: float | None) -> str:
+    return "?" if v is None else f"{v:g}"
+
+
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/room_detail", vol.Required("room_id"): str})
-@callback
-def ws_room_detail(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
-    """A room's last lessons and reports, and what its heating model found."""
+@websocket_api.async_response
+async def ws_room_detail(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """A room's last lessons and reports, with who and when, and what its heating model found."""
     if (rt := _loaded_room(hass, connection, msg)) is None:
         return
     engine = rt.engines[msg["room_id"]]
     fit = engine.fit
+    lessons = list(reversed(engine.lessons[-RECENT_LESSONS:]))
+    reports = list(reversed(engine.reports[-RECENT_REPORTS:]))
+    names = await user_names(hass, {x.user_id for x in lessons} | {r.user_id for r in reports})
+
+    def report_what(r: ComfortReport) -> str:
+        if r.start is None:
+            return FEELING_WORDS[r.feeling]
+        return f"{FEELING_WORDS[r.feeling]} for {report_message(r).split(' for ', 1)[1]}"
+
     connection.send_result(msg["id"], {
         "lessons": [{"time": x.time.isoformat(), "old": x.old_setpoint, "new": x.new_setpoint,
-                     "source": x.source.value, "flagged": x.flagged, "text": lesson_message(x, rt.hub.tz)}
-                    for x in reversed(engine.lessons[-RECENT_LESSONS:])],
+                     "source": x.source.value, "flagged": x.flagged, "who": lesson_who(x, names),
+                     "what": f"set {_num(x.new_setpoint)} °C" + (f" (was {_num(x.old_setpoint)})"
+                                                                 if x.old_setpoint is not None else "")
+                     + (", from history" if x.flagged else ""),
+                     "text": lesson_message(x, rt.hub.tz)}
+                    for x in lessons],
         "lesson_count": len(engine.lessons),
-        "reports": [{"made_at": r.made_at.isoformat(), "feeling": r.feeling.value, "text": report_message(r)}
-                    for r in reversed(engine.reports[-RECENT_REPORTS:])],
+        "reports": [{"made_at": r.made_at.isoformat(), "feeling": r.feeling.value,
+                     "who": names.get(r.user_id or "", SOMEONE), "what": report_what(r),
+                     "text": report_message(r)}
+                    for r in reports],
         "fit": None if fit is None else {
             "heating_effect": fit.heating_effect.value, "reason": fit.reason, "days_used": _r(fit.days_used, 1),
             "r2": _r(fit.r2), "lag_minutes": round(fit.lag.total_seconds() / 60) if fit.lag is not None else None,
