@@ -641,7 +641,8 @@ def simulate(fit: ThermalFit, start: Sequence[ThermalRow], setpoint_path: Sequen
              inputs: SimInputs) -> Trajectory | None
     """Forward simulation on 15-min steps, one step per setpoint_path entry (48 = 12 h).
     `start` = recent rows ending now, at least the lag long: the room starts at the last
-    known t_room, and for the first `lag` the room gets the duty those rows had (heat
+    known t_room (carried half a step on along the last two rows' slope: a row's mean is
+    centred 7.5 min ago), and for the first `lag` the room gets the duty those rows had (heat
     already on its way; a missing row's duty is the last known one, else 0). After that the
     thermostat model drives the heating from the simulated thermostat reading. Neighbours
     and flow temperature hold their current values (a limit of v0.2). Not plannable(fit) ->
@@ -649,9 +650,18 @@ def simulate(fit: ThermalFit, start: Sequence[ThermalRow], setpoint_path: Sequen
     start rows have no room temperature."""
 ```
 
-Cost: each step is integrated exactly (one exponential), no sub-steps.
-Target: 5 000 12-h simulations in under a second (ten rooms × ~500), measured
-by HH-30's tests; the PR states the real figure.
+Cost (measured, HH-30): ~36 µs per 12-h simulation, so 5 000 (ten rooms × ~500)
+take ~0.2 s; each step is integrated exactly (one exponential). The slow case is
+a room with flow temperature and no dead time (~220 µs: the step's duty is
+found by bisection). `DEFAULT_LAG` (screed 2 h, thin underfloor 45 min,
+radiators 15 min, air 0) is `default_fit`'s dead time.
+
+Accuracy (HH-30's tests, PWM thermostats, fit on 21 days with unmodelled heat):
+radiators, screed and thin underfloor within 0.2 K over 12 h. Known limits:
+air heating with no dead time within ~0.5 K (its gain reads ~7 % low under
+closed-loop control); an on/off thermostat with wide hysteresis overshoots in a
+way a proportional model doesn't (~0.6 K at ±0.3 K hysteresis); a neighbour
+whose temperature swings is held at its current value.
 
 ### `tools/export.py` (HH-10)
 
