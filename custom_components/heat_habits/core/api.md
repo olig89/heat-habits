@@ -469,7 +469,8 @@ rooms (all four heating types) in about 0.45 s with `thermal.simulate` (`test_pl
 ```python
 class RoomEngine:                       # additions; STORAGE_VERSION 2 -> 3 with a migration
     def decide(self, now: datetime, history: RoomHistory, *, mode: str, paused: bool = False,
-               price_now: str | None = None, limits: tuple[float, float, float] | None = None) -> Decision
+               price_now: str | None = None,
+               limits: tuple[float | None, float | None, float | None] | None = None) -> Decision
         """What Auto does now. mode "off" | "suggest" | "auto" (anything else reads as suggest).
         Re-plans when the plan is missing, older than 1 h, past a planned change, or the thermostat
         changed since; never acts on a plan older than 2 h. Holds: a person's change or another
@@ -518,8 +519,24 @@ class WriteRecord:                               # to_dict / from_dict; persiste
     context_id: str | None = None
 ```
 
-Persisted in `to_dict()` from version 3: `hold`, `last_write`, `write_log` (2 days), `plan`.
-Version-2 state migrates with none of them.
+Persisted in `to_dict()` from version 3: `hold`, `last_write`, `write_log` (2 days), `plan`,
+plus `hold_seen` (changes up to here are handled) and `low_weight` (people's changes while the
+plan pre-heated or coasted: their lessons weigh 0.5). Version-2 state migrates with none of them.
+
+Implemented in HH-33 (`core/auto.py` holds the types and rules; `engine` re-exports
+`Decision`, `Hold`, `WriteRecord`):
+- `decide` plans from `align(now, 15 min)`: targets from the preferences, each step's
+  correction from the forecast outdoor temperature (`forecast.outdoor_path`, bias-offset from
+  the outdoor sensor now) and forecast sunshine, the thermostat sensor bias held at now's;
+  `SimInputs` carry the same outdoor path and sun (role 2); `earliest_change` = the end of a
+  hold or 15 min after the last write; `max_changes` = the writes left today.
+- Thermostat rounding: a change within max(step/2, 0.25 K) of a write, within 10 min after it,
+  is our echo; the plan's value isn't written again while the thermostat shows its rounding.
+- A thermostat whose own step is coarser than 0.5 K is never written (the cap would overshoot).
+- `decide` in mode off/suggest still plans (the day graph), writes nothing.
+- `Decision.to_dict()` is JSON-safe (for diagnostics and the logbook).
+- `engine._rows` now fills `ThermalRow.setpoint` (while heating) and `t_thermostat`, so the
+  nightly fit learns the thermostat model (HH-30).
 
 #### `core/leak.py` (HH-34), cross-lane (lane C's runtime calls it after each nightly refit)
 
