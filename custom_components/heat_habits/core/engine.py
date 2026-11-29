@@ -26,9 +26,15 @@ from datetime import datetime, timedelta
 from functools import cached_property
 from typing import Any
 
+from .auto import MODES, REPLAN_AGE, WRITE_SPACING, AutoState, Decision, Hold, WriteRecord, choose, is_echo
+from .auto import LOW_WEIGHT, plan_hold_end, take_changes, writes_today
+from .auto import MAX_WRITES_PER_DAY as _MAX_WRITES
 from .blend import blend, learn_biases, readings_at, source_series, sources, sun_at
 from .comfort import feels_like
 from .conditions import conditions_at
+from .forecast import outdoor_path
+from .planner import PLAN_STEP, PLAN_STEPS, Plan, PlanTarget
+from .planner import plan as make_plan
 from .lessons import lessons_from_changes, link_held, report_targets
 from .preferences import NEIGHBOUR_BORROW, Preferences, fit_preferences, frozen_default, preferred
 from .series import (
@@ -38,13 +44,15 @@ from .series import (
     climate_series,
     duty,
     heating_series,
+    make_series,
     resample,
     setpoint_changes,
     value_at,
 )
 from .slots import SLOTS_PER_DAY, slot_of, zone
 from .suggest import agreement, suggest
-from .thermal import fit_thermal, heat_up_rate, predict, time_to_temperature
+from .sunlight import sunlight_at
+from .thermal import SimInputs, fit_thermal, heat_up_rate, predict, time_to_temperature
 from .types import (
     BlendResult,
     ComfortReport,
@@ -100,6 +108,12 @@ class _View:
         return climate_series(self.history.climate, "setpoint", self.history.end)
 
     @cached_property
+    def heat_setpoint(self) -> Series:
+        """The setpoint while the thermostat is heating (None in any other mode): the thermal rows."""
+        return make_series(((r.time, r.setpoint if r.hvac_mode == "heat" else None) for r in self.history.climate),
+                           self.history.end)
+
+    @cached_property
     def changes(self) -> list[SetpointChange]:
         return setpoint_changes(self.history.climate)
 
@@ -115,7 +129,7 @@ def _report_key(r: ComfortReport) -> str:
 class RoomEngine:
     """One room's learning state. Only this class holds state; the models are pure."""
 
-    STORAGE_VERSION = 2  # 2 (HH-24): frozen defaults made before the fix are dropped and remade
+    STORAGE_VERSION = 3  # 2 (HH-24): frozen defaults remade; 3 (HH-33): Auto's hold, writes and plan
 
     def __init__(self, room: RoomConfig, hub: HubConfig) -> None:
         self._room = room
@@ -133,6 +147,8 @@ class RoomEngine:
         self._last_state: RoomState | None = None
         self._last_new: tuple[datetime, tuple[Lesson, ...]] | None = None
         self._dirty = True
+        self._auto = AutoState()
+        self._plan_price: str | None = None
 
     # --- properties ----------------------------------------------------------------------
 
@@ -163,6 +179,20 @@ class RoomEngine:
     @property
     def preferences(self) -> Preferences | None:
         return self._prefs
+
+    @property
+    def plan(self) -> Plan | None:
+        """The current plan (the day graph's next 12 h)."""
+        return self._auto.plan
+
+    @property
+    def hold(self) -> Hold | None:
+        """The hold in force, if any (it may have ended: compare ``until`` with now)."""
+        return self._auto.hold
+
+    @property
+    def write_log(self) -> tuple[WriteRecord, ...]:
+        return tuple(self._auto.write_log)
 
     @property
     def default(self) -> Mapping[Slot, float] | None:
@@ -214,6 +244,8 @@ class RoomEngine:
 
         t_out = col(view.series(self._hub.outdoor))
         t_flow = col(view.series(self._hub.flow_temperature))
+        setpoint = col(view.heat_setpoint)   # HH-30's thermostat model learns from these two
+        t_thermostat = col(view.thermostat)
         nbr_cols = [col(s) for s in view.history.neighbours.values()]
         rows = []
         for k, (t0, d) in enumerate(duty):
@@ -222,7 +254,8 @@ class RoomEngine:
             nb = [c[k] for c in nbr_cols if c[k] is not None]
             rows.append(ThermalRow(start=t0, t_room=b.t_room, duty=d, t_out=t_out[k],
                                    sun=s,  # role 2: sun heating the room's air and slab
-                                   t_flow=t_flow[k], t_neighbour=statistics.fmean(nb) if nb else None))
+                                   t_flow=t_flow[k], t_neighbour=statistics.fmean(nb) if nb else None,
+                                   setpoint=setpoint[k], t_thermostat=t_thermostat[k]))
         return rows
 
     # --- learning ------------------------------------------------------------------------
@@ -231,10 +264,14 @@ class RoomEngine:
         wm = self._watermark
         if self._skip_until is not None and (wm is None or self._skip_until > wm):
             wm = self._skip_until
-        new_changes = [c for c in view.changes if wm is None or c.time > wm]
+        # Our own writes coming back (even without their context) are never lessons.
+        new_changes = [c for c in view.changes if (wm is None or c.time > wm)
+                       and not is_echo(c, self._auto.write_log, step=self._room.step)]
         found, settled = lessons_from_changes(new_changes, room_id=self._room.room_id, now=now,
                                               tz=self._hub.tz, feels_like_of=self._feels_like_of(view))
         self._watermark = settled if wm is None else max(wm, settled)
+        low = set(self._auto.low_weight)  # a reaction to the plan's pre-heat or coast, maybe not a preference
+        found = [replace(x, weight=x.weight * LOW_WEIGHT) if x.time in low else x for x in found]
         known = {x.time for x in self._lessons}
         found = [x for x in found if x.time not in known]
         if found:
@@ -425,6 +462,79 @@ class RoomEngine:
             notes.append(Reason(code="thermal", text=self._fit.reason))
         return tuple(notes)
 
+    # --- Auto (HH-33) --------------------------------------------------------------------
+
+    def decide(self, now: datetime, history: RoomHistory, *, mode: str, paused: bool = False,
+               price_now: str | None = None,
+               limits: tuple[float | None, float | None, float | None] | None = None) -> Decision:
+        """What Auto does now (see ``core/auto.py`` for the rules). Plans when the plan is missing,
+        an hour old, past a planned change, the price advice changed, or the thermostat changed;
+        never writes from a plan older than 2 h. ``limits`` = the thermostat's (min_temp,
+        max_temp, target_temp_step), any of them None."""
+        mode = mode if mode in MODES else "suggest"
+        view = _View(self._room, history)
+        t_min, t_max, t_step = limits or (None, None, None)
+        step = t_step or self._room.step
+        lo = max(self._room.clamp_min, t_min) if t_min is not None else self._room.clamp_min
+        hi = min(self._room.clamp_max, t_max) if t_max is not None else self._room.clamp_max
+        live = value_at(view.setpoint, now)
+        st = self._auto
+        started = take_changes(st, view.changes, now=now, step=step,
+                               hold_end=lambda c: plan_hold_end(st.plan, c))
+        if st.hold is not None and now >= st.hold.until:
+            st.hold = None
+        plan = st.plan
+        stale = (plan is None or now - plan.made_at >= REPLAN_AGE or bool(started)
+                 or price_now != self._plan_price
+                 or any(plan.made_at < t <= now for t, _ in plan.changes))
+        if stale and live is not None:
+            st.plan = self._make_plan(view, now, live, price_now=price_now, step=step, lo=lo, hi=hi)
+            self._plan_price = price_now
+        return choose(st, now=now, mode=mode, paused=paused, live=live, step=step, lo=lo, hi=hi,
+                      tz=self._hub.tz)
+
+    def record_write(self, time: datetime, value: float, *, context_id: str | None = None) -> None:
+        """The HA layer wrote ``value`` (after its own re-check): the write log and last write."""
+        self._auto.record_write(time, value, context_id)
+
+    def _make_plan(self, view: _View, now: datetime, live: float, *, price_now: str | None, step: float,
+                   lo: float, hi: float) -> Plan:
+        """The next 12 h: targets from the preferences, corrections from the forecast."""
+        h = view.history
+        if self._default is None:
+            self._default = self._make_default(view, now)
+            self._dirty = True
+        if self._dirty or self._prefs is None:
+            self._refit_preferences(now)
+        t0 = align(now, QUARTER)
+        start = self._rows(view, t0 - timedelta(hours=6), t0)
+        b, c, _ = self._moment(view, now)
+        bias = b.thermostat_sensor_bias
+        outdoor = outdoor_path(h.sun, now=t0, steps=PLAN_STEPS, measured_now=c.t_out)
+        targets, sun = [], []
+        for k in range(PLAN_STEPS):
+            t = t0 + k * PLAN_STEP
+            light = sunlight_at(t + PLAN_STEP / 2, self._room, self._hub, h)  # forecast sunshine
+            ck = replace(c, time=t, t_out=outdoor[k][1], sun_on_facade=light.value, sun_walls=light.walls,
+                         sun_source=light.source, sun_elevation=light.elevation, sun_azimuth=light.azimuth,
+                         cloud=light.cloud)
+            fl = feels_like(ck, self._room)
+            pref, conf, count = preferred(self._prefs, slot_of(t, self._hub.tz))
+            targets.append(PlanTarget(time=t, feels_like=pref, confidence=conf, lessons=count,
+                                      correction=fl.correction if fl else 0.0, bias=bias))
+            sun.append(light.value)  # role 2: sun heating the room
+        t_out = tuple(v for _, v in outdoor) if all(v is not None for _, v in outdoor) else ()
+        st = self._auto
+        earliest = now
+        if st.hold is not None and st.hold.until > earliest:
+            earliest = st.hold.until
+        if st.last_write is not None and st.last_write.time + WRITE_SPACING > earliest:
+            earliest = st.last_write.time + WRITE_SPACING
+        left = max(0, _MAX_WRITES - writes_today(st.write_log, now, self._hub.tz))
+        return make_plan(now=t0, room=replace(self._room, clamp_min=lo, clamp_max=hi), current_setpoint=live,
+                         targets=targets, fit=self._fit, start=start, inputs=SimInputs(t_out=t_out, sun=tuple(sun)),
+                         earliest_change=earliest, max_changes=left, price_now=price_now, tz=self._hub.tz)
+
     def nightly_refit(self, now: datetime, history: RoomHistory) -> None:
         """Refit sensor biases, the thermal model and preferences from history before ``now``.
         On a new engine this is the bootstrap: call it, then ``hourly_step``."""
@@ -482,6 +592,7 @@ class RoomEngine:
             "skip_until": self._skip_until.isoformat() if self._skip_until else None,
             "suggestions": [[t.isoformat(), sp] for t, sp in self._suggestions],
             "last_state": self._last_state.to_dict() if self._last_state else None,
+            **self._auto.to_dict(),  # hold, last_write, write_log, plan, hold_seen, low_weight (HH-33)
         }
 
     @classmethod
@@ -505,6 +616,7 @@ class RoomEngine:
         eng._suggestions = [(datetime.fromisoformat(t), float(sp)) for t, sp in data.get("suggestions", ())]
         eng._last_state = RoomState.from_dict(data["last_state"]) if data.get("last_state") else None
         eng._dirty = eng._prefs is None
+        eng._auto = AutoState.from_dict(data)
         return eng
 
 
@@ -517,5 +629,6 @@ def _migrate(data: dict[str, Any]) -> dict[str, Any]:
         # HH-24: a version-1 frozen default could anchor on the room's own temperature instead of
         # the setpoint. Drop it and the preferences fitted on it; the next step remakes both.
         data |= {"default": None, "preferences": None}
+    # Version 2 -> 3 (HH-33): Auto's hold, write log and plan are new; from_dict starts them empty.
     data["version"] = RoomEngine.STORAGE_VERSION
     return data

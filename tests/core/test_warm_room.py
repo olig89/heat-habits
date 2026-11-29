@@ -102,7 +102,7 @@ def test_version_1_state_drops_its_frozen_default():
     h, r = warm_history(), warm_room()
     eng, _ = bootstrap(h, r)
     data = eng.to_dict()
-    assert data["version"] == 2 and data["default"] is not None
+    assert data["version"] == RoomEngine.STORAGE_VERSION and data["default"] is not None
     old = data | {"version": 1, "default": {"weekday": [24.0] * 48, "weekend": [24.0] * 48}}
     back = RoomEngine.from_dict(old, room=r, hub=HUB)
     assert back.default is None and back.preferences is None and back.lessons == eng.lessons
