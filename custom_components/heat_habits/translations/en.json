@@ -45,17 +45,19 @@
   "options": {
     "step": {
       "init": {
-        "title": "Limits",
-        "description": "Suggestions stay within these, for every room.",
+        "title": "Limits and sunshine",
+        "description": "Suggestions stay within these limits, for every room.",
         "data": {
           "clamp_min": "Lowest setpoint",
           "clamp_max": "Highest setpoint",
-          "step": "Step"
+          "step": "Step",
+          "open_meteo": "Use Open-Meteo for sunshine"
         },
         "data_description": {
           "clamp_min": "Never suggest below this.",
           "clamp_max": "Never suggest above this.",
-          "step": "Suggestions are rounded to this, like the thermostat's own buttons."
+          "step": "Suggestions are rounded to this, like the thermostat's own buttons.",
+          "open_meteo": "How much sun reaches each room's windows, hour by hour. To get it, your home's approximate location (rounded to about 1 km) is sent to Open-Meteo about once an hour. Free, no account. Off: rooms use a light sensor or the weather's cloud cover instead. Weather data by Open-Meteo.com (CC BY 4.0)."
         }
       }
     },

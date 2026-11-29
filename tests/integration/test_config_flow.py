@@ -122,7 +122,7 @@ async def test_hub_flow_stores_sensors_and_default_limits(hass: HomeAssistant, h
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {"outdoor": house["outdoor"]})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"] == {"outdoor": house["outdoor"]}  # location and time zone come from HA at runtime
-    assert result["options"] == {"clamp_min": 16.0, "clamp_max": 26.0, "step": 0.5}
+    assert result["options"] == {"clamp_min": 16.0, "clamp_max": 26.0, "step": 0.5, "open_meteo": True}
 
 
 async def test_hub_reconfigure(hass: HomeAssistant, hub: MockConfigEntry) -> None:
@@ -137,6 +137,7 @@ async def test_hub_reconfigure(hass: HomeAssistant, hub: MockConfigEntry) -> Non
 async def test_options_limits(hass: HomeAssistant, hub: MockConfigEntry) -> None:
     result = await hass.config_entries.options.async_init(hub.entry_id)
     assert result["step_id"] == "init"
+    assert _suggested(result, "open_meteo") is True  # on by default, also for hubs made before it existed
 
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {"clamp_min": 22, "clamp_max": 20, "step": 0.5})
@@ -146,9 +147,9 @@ async def test_options_limits(hass: HomeAssistant, hub: MockConfigEntry) -> None
     assert result["errors"] == {"step": "step_too_large"}
 
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {"clamp_min": 17, "clamp_max": 24, "step": 0.1})
+        result["flow_id"], {"clamp_min": 17, "clamp_max": 24, "step": 0.1, "open_meteo": False})
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert dict(hub.options) == {"clamp_min": 17.0, "clamp_max": 24.0, "step": 0.1}
+    assert dict(hub.options) == {"clamp_min": 17.0, "clamp_max": 24.0, "step": 0.1, "open_meteo": False}
 
 
 # --- rooms -----------------------------------------------------------------------------------

@@ -11,6 +11,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, NAME, SUBENTRY_ROOM
+from .core.open_meteo import CREDIT
 from .core.types import RoomConfig, RoomState
 from .runtime import HeatHabitsRuntime
 
@@ -45,6 +46,7 @@ class RoomEntity(CoordinatorEntity):
     """An entity of one room. Unavailable while the room is off or has no state yet."""
 
     _attr_has_entity_name = True
+    _credits_sun = False  # sensors whose value uses sunshine set this
 
     def __init__(self, runtime: HeatHabitsRuntime, room: RoomConfig, key: str) -> None:
         super().__init__(runtime.coordinator)
@@ -61,3 +63,11 @@ class RoomEntity(CoordinatorEntity):
     @property
     def available(self) -> bool:
         return self.runtime.learning(self.room.room_id) and self.room_state is not None
+
+    @property
+    def attribution(self) -> str | None:
+        """Open-Meteo's credit while the room's sunshine comes from it (CC BY 4.0)."""
+        s = self.room_state
+        if self._credits_sun and s and s.conditions and s.conditions.sun_source == "open_meteo":
+            return CREDIT
+        return None
