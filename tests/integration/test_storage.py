@@ -141,7 +141,7 @@ async def test_removed_entry_deletes_its_store(hass: HomeAssistant, hass_storage
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
-    store: HabitsStore = entry.runtime_data
+    store: HabitsStore = entry.runtime_data.store
     store.room("kitchen")["engine"] = {}
     await store.async_save()
     assert storage_key(entry.entry_id) in hass_storage

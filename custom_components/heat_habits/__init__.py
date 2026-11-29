@@ -39,16 +39,18 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up the hub entry."""
-    from .configs import hub_config, neighbour_areas, room_configs, used_entities
-    from .storage import HabitsStore
+    from homeassistant.helpers.start import async_at_started
 
-    store = HabitsStore(hass, entry.entry_id)
-    await store.async_load()
-    hub, rooms = hub_config(hass, entry), room_configs(entry)
-    # A removed room's data (and history nothing uses any more) goes now.
-    if store.prune({r.room_id for r in rooms}, used_entities(hub, rooms, neighbour_areas(hass, hub, rooms))):
-        await store.async_save()
-    entry.runtime_data = store
+    from .runtime import HeatHabitsRuntime
+
+    runtime = HeatHabitsRuntime(hass, entry)
+    await runtime.async_load()  # a removed room's data (and history nothing uses any more) goes here
+    entry.runtime_data = runtime
+
+    async def _start(_hass: HomeAssistant) -> None:
+        entry.async_create_background_task(hass, runtime.async_bootstrap(), "heat_habits bootstrap")
+
+    entry.async_on_unload(async_at_started(hass, _start))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
