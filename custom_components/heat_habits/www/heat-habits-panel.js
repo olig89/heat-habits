@@ -742,7 +742,8 @@ const STYLES = `
   .card.notice { border-color: var(--primary-color); display:flex; align-items:center; justify-content:space-between; gap:12px; }
   .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap:12px; }
   .grid .card { margin:0; }
-  .twocol { display:grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap:0 12px; }
+  .twocol { display:grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap:0 12px; }
+  .twocol > * { min-width:0; }
   .room[data-action="open"] { cursor:pointer; }
   .room[data-action="open"]:hover, .room[data-action="open"]:focus-visible { border-color: var(--primary-color); outline:none; }
   .room.off { opacity:.75; }
@@ -759,7 +760,7 @@ const STYLES = `
   .meta { color: var(--secondary-text-color); font-size:13px; margin-top:4px; }
   .meta.hint { color: var(--warning-color, #ffa600); }
   .chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
-  .chip { display:inline-flex; align-items:center; gap:4px; font-size:12.5px; padding:3px 9px; border-radius:12px; background: var(--secondary-background-color); }
+  .chip { display:inline-flex; align-items:center; gap:4px; font-size:12.5px; padding:3px 9px; border-radius:12px; background: var(--secondary-background-color); max-width:100%; overflow-wrap:anywhere; }
   .chip ha-icon { --mdc-icon-size:16px; color: var(--secondary-text-color); }
   .chip.sel { font-size:13px; }
   .chip .x { font:inherit; background:none; border:none; cursor:pointer; color: var(--secondary-text-color); padding:0 2px; }
@@ -787,11 +788,12 @@ const STYLES = `
   input[type=text], input[type=number], input[type=search], select { font:inherit; font-size:14px; padding:8px; border-radius:6px; border:1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-text-color); }
   input[type=number] { width:110px; }
   .inputunit { display:flex; align-items:center; gap:6px; }
-  fieldset { border:1px solid var(--divider-color); border-radius:8px; padding:8px 12px 12px; margin:0 0 12px; }
+  /* min-width:0: a fieldset is min-content wide by default, so one long entity id would widen it past its grid cell. */
+  fieldset { border:1px solid var(--divider-color); border-radius:8px; padding:8px 12px 12px; margin:0 0 12px; min-width:0; box-sizing:border-box; }
   legend { font-size:14px; padding:0 4px; }
   .picker input[type=search] { width:100%; box-sizing:border-box; margin-top:8px; }
-  .options { display:flex; flex-direction:column; max-height:200px; overflow:auto; margin-top:6px; }
-  .option { font:inherit; text-align:left; background:none; border:none; border-bottom:1px solid var(--divider-color); padding:6px 4px; cursor:pointer; color: var(--primary-text-color); }
+  .options { display:flex; flex-direction:column; max-height:200px; overflow-y:auto; overflow-x:hidden; overscroll-behavior:contain; margin-top:6px; }
+  .option { font:inherit; text-align:left; background:none; border:none; border-bottom:1px solid var(--divider-color); padding:6px 4px; cursor:pointer; color: var(--primary-text-color); flex:none; overflow-wrap:anywhere; }
   .option:hover, .option:focus-visible { background: var(--secondary-background-color); }
   .option small { color: var(--secondary-text-color); }
   .windowrow { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px; }
