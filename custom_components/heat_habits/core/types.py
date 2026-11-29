@@ -252,13 +252,16 @@ class SunInputs(_Serial):
 
     Step series: each hour's value holds from the hour's start (Open-Meteo's
     radiation is the mean over the hour before its timestamp, so it is placed
-    an hour earlier; cloud cover is centred on its timestamp).
+    an hour earlier; cloud cover is centred on its timestamp). ``t_out`` (HH-31)
+    is instantaneous at each point: read it with ``forecast.forecast_value``,
+    which interpolates.
     """
 
     dni: Series = field(default_factory=Series)    # direct normal irradiance, W/m²
     dhi: Series = field(default_factory=Series)    # diffuse horizontal irradiance, W/m²
     cloud: Series = field(default_factory=Series)  # cloud cover 0..1
     source: str = "open_meteo"
+    t_out: Series = field(default_factory=Series)  # outdoor air temperature, °C, at each point (HH-31)
 
 
 @_frozen

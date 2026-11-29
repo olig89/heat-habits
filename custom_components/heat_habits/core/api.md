@@ -40,7 +40,7 @@ owns end to end; lane A may refine them, keeping the shape.
 | Lane | Files |
 |---|---|
 | Foundation (done) | `core/types.py`, `core/series.py`, `core/snapshot.py`, `core/slots.py`, this file, `tests/fixtures/` |
-| A (HH-03, 04, 06, 07, 08, 09, 18a) | `core/sun.py`, `core/sunlight.py`, `core/open_meteo.py`, `core/blend.py`, `core/conditions.py`, `core/comfort.py`, `core/lessons.py`, `core/preferences.py`, `core/suggest.py`, `core/engine.py`, `tools/replay.py`, the replay step in `.github/workflows/tests.yml` |
+| A (HH-03, 04, 06, 07, 08, 09, 18a, 31-35) | `core/sun.py`, `core/sunlight.py`, `core/open_meteo.py`, `core/forecast.py`, `core/blend.py`, `core/conditions.py`, `core/comfort.py`, `core/lessons.py`, `core/preferences.py`, `core/suggest.py`, `core/engine.py`, `tools/replay.py`, the replay step in `.github/workflows/tests.yml` |
 | B (HH-05, 10) | `core/thermal.py`, `tools/export.py` |
 | C (HH-11 to 14) | everything in `custom_components/heat_habits/` outside `core/` (`config_flow.py`, `const.py`, `strings.json`, `translations/`, `manifest.json`, platforms, storage, recorder adapter, diagnostics, services) |
 
@@ -185,8 +185,26 @@ def merge(*inputs: SunInputs | None) -> SunInputs | None   # later fetch wins wh
 ```
 
 Pure functions, no I/O: lat/lon rounded to 2 decimals; hourly
-`direct_normal_irradiance,diffuse_radiation,cloud_cover`;
-`timeformat=unixtime`, `timezone=GMT`.
+`direct_normal_irradiance,diffuse_radiation,cloud_cover,temperature_2m`;
+`timeformat=unixtime`, `timezone=GMT`. `temperature_2m` (HH-31) goes into
+`SunInputs.t_out` (°C, instantaneous at each hour's timestamp); a response
+without it (an older cache or recording) parses with `t_out` empty.
+
+### `core/forecast.py` (HH-31), cross-lane (lane A's planner reads it; lane C only stores the series)
+
+```python
+FORECAST_FADE = timedelta(hours=6)
+def forecast_value(series: Series, t: datetime) -> float | None
+    """Linear interpolation between a forecast series' instantaneous points; None outside its
+    points or next to an unknown one."""
+def outdoor_forecast(inputs: SunInputs | None, t: datetime, *, now: datetime,
+                     measured_now: float | None) -> float | None
+    """Forecast outdoor temperature at t, offset by (measured_now - forecast at now), the offset
+    fading linearly to 0 over FORECAST_FADE after now. None when there is no forecast at t."""
+def outdoor_path(inputs: SunInputs | None, *, now: datetime, steps: int, measured_now: float | None,
+                 step: timedelta = QUARTER) -> list[tuple[datetime, float | None]]
+    """outdoor_forecast at now, now + step, ...; held at measured_now where there is no forecast."""
+```
 
 ### `core/blend.py` (HH-03)
 
@@ -461,3 +479,9 @@ format has one writer.
   back per room to the weather entity's cloud cover, then no sun. Show
   `open_meteo.CREDIT` where its data appears (e.g. the feels-like sensor's
   attributes). The hub option to turn it off belongs to HH-18b.
+- **Outdoor forecast (HH-31, fetched in HH-36).** The same Open-Meteo call now
+  asks for `temperature_2m` too (`open_meteo.HOURLY`), and `parse` puts it in
+  `SunInputs.t_out`. Keep `t_out` wherever `SunInputs` is trimmed or copied
+  (e.g. `sunshine.trim`), so the planner sees the coming hours. The engine
+  applies the bias offset itself (`forecast.outdoor_forecast`, from the outdoor
+  sensor's reading now); the HA layer passes the raw series.

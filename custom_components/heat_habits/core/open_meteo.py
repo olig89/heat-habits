@@ -5,8 +5,9 @@ aiohttp session (HH-18b), ``tools/replay.py --open-meteo`` with urllib; both
 build the URL here and parse the JSON here into ``SunInputs``.
 
 - Hourly ``direct_normal_irradiance``, ``diffuse_radiation`` (W/m², each the
-  mean over the hour *before* its timestamp) and ``cloud_cover`` (%, at the
-  timestamp), times as Unix seconds in GMT.
+  mean over the hour *before* its timestamp), ``cloud_cover`` (%, at the
+  timestamp) and ``temperature_2m`` (°C, at the timestamp: the outdoor
+  forecast, HH-31), times as Unix seconds in GMT.
 - The forecast API gives up to ``MAX_PAST_DAYS`` past days; older periods
   come from the archive API (ERA5, a few days behind).
 - Only the home's approximate location is sent: latitude and longitude
@@ -29,7 +30,7 @@ from .types import Series, SunInputs
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
 CREDIT = "Weather data by Open-Meteo.com (CC BY 4.0)"
-HOURLY = ("direct_normal_irradiance", "diffuse_radiation", "cloud_cover")
+HOURLY = ("direct_normal_irradiance", "diffuse_radiation", "cloud_cover", "temperature_2m")
 MAX_PAST_DAYS = 92
 DEFAULT_FORECAST_DAYS = 2
 HOUR = timedelta(hours=1)
@@ -103,7 +104,12 @@ def parse(data: Mapping[str, Any]) -> SunInputs:
     dhi = make_series(((t - HOUR, _num(v)) for t, v in zip(times, col("diffuse_radiation"))), end)
     cloud = make_series(((t - HOUR / 2, None if (c := _num(v)) is None else min(max(c / 100.0, 0.0), 1.0))
                          for t, v in zip(times, col("cloud_cover"))), end)
-    return SunInputs(dni=dni, dhi=dhi, cloud=cloud, source="open_meteo")
+    # Outdoor temperature: instantaneous samples, every one kept (forecast.forecast_value interpolates).
+    # Optional: a cache or recording from before HH-31 has none.
+    t_out = Series()
+    if hourly.get("temperature_2m") is not None:
+        t_out = Series(points=tuple(zip(times, (_num(v) for v in col("temperature_2m")))), end=end)
+    return SunInputs(dni=dni, dhi=dhi, cloud=cloud, source="open_meteo", t_out=t_out)
 
 
 def merge(*inputs: SunInputs | None) -> SunInputs | None:
@@ -113,7 +119,7 @@ def merge(*inputs: SunInputs | None) -> SunInputs | None:
     if not parts:
         return None
 
-    def join(name: str) -> Series:
+    def join(name: str, *, keep_repeats: bool = False) -> Series:
         pts: dict[datetime, float | None] = {}
         for p in parts:
             s: Series = getattr(p, name)
@@ -125,6 +131,10 @@ def merge(*inputs: SunInputs | None) -> SunInputs | None:
             if s.end is not None:
                 pts.setdefault(s.end, None)  # unknown after this fetch, until a later one starts
         ends = [getattr(p, name).end for p in parts if getattr(p, name).end is not None]
-        return make_series(pts.items(), max(ends) if ends else None)
+        end = max(ends) if ends else None
+        if keep_repeats:  # samples to interpolate between: equal neighbours stay
+            return Series(points=tuple(sorted(pts.items())), end=end)
+        return make_series(pts.items(), end)
 
-    return SunInputs(dni=join("dni"), dhi=join("dhi"), cloud=join("cloud"), source=parts[-1].source)
+    return SunInputs(dni=join("dni"), dhi=join("dhi"), cloud=join("cloud"), source=parts[-1].source,
+                     t_out=join("t_out", keep_repeats=True))

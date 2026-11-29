@@ -43,7 +43,7 @@ def test_forecast_url():
     base, q = query(forecast_url(59.43712, 24.75361, past_days=120, forecast_days=2))
     assert base == FORECAST_URL
     assert q == {"latitude": "59.44", "longitude": "24.75", "timeformat": "unixtime", "timezone": "GMT",
-                 "hourly": "direct_normal_irradiance,diffuse_radiation,cloud_cover",
+                 "hourly": "direct_normal_irradiance,diffuse_radiation,cloud_cover,temperature_2m",
                  "past_days": "92", "forecast_days": "2"}
 
 
