@@ -84,7 +84,10 @@ async def test_room_entities(hass: HomeAssistant, setup) -> None:
     assert reg.config_subentry_id == sub.subentry_id
     device = dr.async_get(hass).async_get(reg.device_id)
     assert device.name == "Bathroom"
-    assert sub.subentry_id in device.config_entries_subentries[entry.entry_id]
+    try:  # newer HA: a device belongs to one entry and subentry
+        assert device.config_subentry_id == sub.subentry_id
+    except AttributeError:  # HA 2026.9
+        assert sub.subentry_id in device.config_entries_subentries[entry.entry_id]
 
 
 async def test_buttons_report_and_reset_one_room(hass: HomeAssistant, setup) -> None:
