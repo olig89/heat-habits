@@ -1,0 +1,14 @@
+{
+  "domain": "heat_habits",
+  "name": "Heat Habits",
+  "after_dependencies": ["recorder"],
+  "codeowners": ["@olig89"],
+  "config_flow": true,
+  "documentation": "https://github.com/olig89/heat-habits",
+  "integration_type": "hub",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/olig89/heat-habits/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.0.1"
+}
