@@ -1,0 +1,226 @@
+"""The sidebar page's websocket API (HH-22): what everyone may do, what only admins may."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from freezegun.api import FrozenDateTimeFactory
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
+
+from homeassistant.config_entries import ConfigSubentryData
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
+
+from custom_components.heat_habits.const import DOMAIN, SUBENTRY_ROOM, VERSION
+from custom_components.heat_habits.core.types import RoomConfig
+
+ROOT = Path(__file__).resolve().parents[2] / "custom_components" / "heat_habits"
+T0 = datetime(2026, 11, 23, 15, 10, tzinfo=dt_util.UTC)
+
+
+def _sensor(hass: HomeAssistant, object_id: str, area: str, state: str = "20.5") -> str:
+    reg = er.async_get(hass)
+    e = reg.async_get_or_create("sensor", "test", object_id, suggested_object_id=object_id,
+                                original_device_class="temperature", capabilities={"state_class": "measurement"})
+    reg.async_update_entity(e.entity_id, area_id=area)
+    hass.states.async_set(e.entity_id, state, {"device_class": "temperature", "state_class": "measurement"})
+    return e.entity_id
+
+
+def _climate(hass: HomeAssistant, other: MockConfigEntry, object_id: str, area: str) -> str:
+    devices = dr.async_get(hass)
+    device = devices.async_get_or_create(config_entry_id=other.entry_id, identifiers={("test", object_id)},
+                                         name=f"{object_id} thermostat")
+    devices.async_update_device(device.id, area_id=area)
+    climate = er.async_get(hass).async_get_or_create("climate", "test", object_id, suggested_object_id=object_id,
+                                                     device_id=device.id).entity_id
+    hass.states.async_set(climate, "heat", {"temperature": 20.0, "current_temperature": 20.3, "hvac_action": "idle"})
+    return climate
+
+
+@pytest.fixture
+async def house(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> dict[str, Any]:
+    """A running hub with one room (the study); the kitchen has a thermostat but isn't a room yet."""
+    freezer.move_to(T0 - timedelta(hours=2))
+    other = MockConfigEntry(domain="test")
+    other.add_to_hass(hass)
+    areas = ar.async_get(hass)
+    study, kitchen, hall = (areas.async_create(n).id for n in ("Study", "Kitchen", "Hall"))
+    h = {"study": study, "kitchen": kitchen, "hall": hall,
+         "study_climate": _climate(hass, other, "study", study),
+         "kitchen_climate": _climate(hass, other, "kitchen", kitchen),
+         "kitchen_air": _sensor(hass, "kitchen_air", kitchen),
+         "outdoor": _sensor(hass, "outdoor_temperature", hall, "2.0")}
+    freezer.move_to(T0)
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="Heat Habits", data={"outdoor": h["outdoor"]},
+        options={"clamp_min": 16.0, "clamp_max": 26.0, "step": 0.5, "open_meteo": True},
+        subentries_data=[ConfigSubentryData(
+            data={"room_id": study, "name": "Study", "climate": h["study_climate"]},
+            subentry_type=SUBENTRY_ROOM, title="Study", unique_id=study)])
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    h["entry"] = entry
+    return h
+
+
+async def _call(client, **msg: Any) -> dict[str, Any]:
+    await client.send_json_auto_id(msg)
+    return await client.receive_json()
+
+
+async def _settle(hass: HomeAssistant) -> None:
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def test_subscribe_shows_the_rooms(
+    hass: HomeAssistant, house, hass_ws_client, freezer: FrozenDateTimeFactory
+) -> None:
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": "heat_habits/subscribe"})
+    assert (await client.receive_json())["success"]
+    event = (await client.receive_json())["event"]
+    assert event["version"] == VERSION and event["set_up"] and event["loaded"]
+    assert event["hub"]["outdoor"] == house["outdoor"]
+    assert event["options"] == {"clamp_min": 16.0, "clamp_max": 26.0, "step": 0.5, "open_meteo": True}
+    assert event["sunshine"]["credit"] == "Weather data by Open-Meteo.com (CC BY 4.0)"
+    (room,) = event["rooms"]
+    assert (room["id"], room["name"], room["mode"]) == (house["study"], "Study", "suggest")
+    assert room["state"]["temperature"] is not None
+    assert room["state"]["suggestion"]["explanation"]
+    assert room["entities"]["suggested_setpoint"] == "sensor.study_heat_habits_suggested_setpoint"
+
+    # A change is pushed again (after the page's 0.5 s debounce).
+    await _call(client, type="heat_habits/set_mode", room_id=house["study"], mode="off")
+    freezer.tick(timedelta(seconds=1))
+    async_fire_time_changed(hass)
+    for _ in range(5):
+        msg = await client.receive_json()
+        if msg.get("type") == "event":
+            break
+    assert msg["event"]["rooms"][0]["mode"] == "off"
+    assert msg["event"]["rooms"][0]["state"] is None
+
+
+async def test_everyone_can_report_and_set_the_mode(
+    hass: HomeAssistant, house, hass_ws_client, hass_read_only_access_token: str
+) -> None:
+    client = await hass_ws_client(hass, hass_read_only_access_token)
+    reply = await _call(client, type="heat_habits/report", room_id=house["study"], feeling="too_cold")
+    assert reply["success"], reply
+    runtime = house["entry"].runtime_data
+    (report,) = runtime.engines[house["study"]].reports
+    assert report.user_id is not None  # the reader's own id
+
+    detail = await _call(client, type="heat_habits/room_detail", room_id=house["study"])
+    assert detail["success"]
+    assert detail["result"]["reports"][0]["text"] == "reported too cold"
+    assert detail["result"]["lessons"] == []
+
+    reply = await _call(client, type="heat_habits/set_mode", room_id=house["study"], mode="off")
+    assert reply["success"] and runtime.mode(house["study"]) == "off"
+    reply = await _call(client, type="heat_habits/report", room_id=house["study"], feeling="too_warm")
+    assert reply["error"]["code"] == "room_off"
+    reply = await _call(client, type="heat_habits/report", room_id="attic", feeling="too_warm")
+    assert reply["error"]["code"] == "unknown_room"
+
+
+@pytest.mark.parametrize("msg", [
+    {"type": "heat_habits/room_defaults", "area_id": "kitchen"},
+    {"type": "heat_habits/save_hub", "hub": {"outdoor": "sensor.outdoor_temperature"},
+     "options": {"clamp_min": 16, "clamp_max": 26, "step": 0.5, "open_meteo": True}},
+    {"type": "heat_habits/save_room", "area_id": "kitchen", "new": True, "room": {"climate": "climate.kitchen"}},
+    {"type": "heat_habits/remove_room", "room_id": "study"},
+])
+async def test_settings_refused_to_non_admins(
+    hass: HomeAssistant, house, hass_ws_client, hass_read_only_access_token: str, msg: dict[str, Any]
+) -> None:
+    client = await hass_ws_client(hass, hass_read_only_access_token)
+    reply = await _call(client, **msg)
+    assert not reply["success"]
+    assert reply["error"]["code"] == "unauthorized"
+    entry = house["entry"]
+    assert len(entry.subentries) == 1 and entry.data == {"outdoor": house["outdoor"]}
+
+
+async def test_save_hub(hass: HomeAssistant, house, hass_ws_client) -> None:
+    client = await hass_ws_client(hass)
+    entry = house["entry"]
+    bad = await _call(client, type="heat_habits/save_hub", hub={"outdoor": house["outdoor"], "flow_temperature": house["outdoor"]},
+                      options={"clamp_min": 16, "clamp_max": 26, "step": 0.5, "open_meteo": True})
+    assert bad["error"]["code"] == "same_as_outdoor"
+    bad = await _call(client, type="heat_habits/save_hub", hub={"outdoor": house["outdoor"]},
+                      options={"clamp_min": 22, "clamp_max": 20, "step": 0.5, "open_meteo": True})
+    assert bad["error"]["code"] == "max_not_above_min"
+
+    ok = await _call(client, type="heat_habits/save_hub", hub={"outdoor": house["outdoor"], "weather": "weather.home", "price_advice": None},
+                     options={"clamp_min": 17, "clamp_max": 24, "step": 0.5, "open_meteo": False})
+    assert ok["success"], ok
+    await _settle(hass)
+    assert dict(entry.data) == {"outdoor": house["outdoor"], "weather": "weather.home"}
+    assert dict(entry.options) == {"clamp_min": 17.0, "clamp_max": 24.0, "step": 0.5, "open_meteo": False}
+    assert entry.runtime_data.sunshine.enabled is False  # reloaded with the new options
+
+
+async def test_add_change_and_remove_a_room(hass: HomeAssistant, house, hass_ws_client) -> None:
+    client = await hass_ws_client(hass)
+    entry = house["entry"]
+    kitchen = house["kitchen"]
+
+    defaults = await _call(client, type="heat_habits/room_defaults", area_id=kitchen)
+    assert defaults["result"]["climates"] == [house["kitchen_climate"]]
+    assert defaults["result"]["temperature_sources"] == [house["kitchen_air"]]
+    assert defaults["result"]["taken"] is False
+
+    room = {"climate": house["kitchen_climate"], "temperature_sources": [house["kitchen_air"]], "facade": "sw",
+            "glass": "high", "heating_type": "screed_underfloor", "room_type": "living", "neighbours": [house["hall"], kitchen],
+            "reference_sensor": "sensor.not_ticked"}
+    bad = await _call(client, type="heat_habits/save_room", area_id=kitchen, new=True, room=room)
+    assert bad["error"]["code"] == "reference_not_source"
+    room["reference_sensor"] = None
+    bad = await _call(client, type="heat_habits/save_room", area_id=house["hall"], new=True,
+                      room={"climate": house["kitchen_climate"]})
+    assert bad["error"]["code"] == "no_climate"
+
+    ok = await _call(client, type="heat_habits/save_room", area_id=kitchen, new=True, room=room)
+    assert ok["success"], ok
+    await _settle(hass)
+    sub = next(s for s in entry.subentries.values() if s.unique_id == kitchen)
+    assert sub.title == "Kitchen"
+    cfg = RoomConfig.from_dict(sub.data)
+    assert (cfg.facade, cfg.glass.value, cfg.neighbours) == (225.0, "high", (house["hall"],))
+    assert "clamp_min" not in sub.data  # the same data as the room screens write
+    assert kitchen in entry.runtime_data.rooms
+    again = await _call(client, type="heat_habits/save_room", area_id=kitchen, new=True, room=room)
+    assert again["error"]["code"] == "already_configured"
+
+    room["room_type"] = "bathroom"
+    ok = await _call(client, type="heat_habits/save_room", area_id=kitchen, room=room)
+    assert ok["success"]
+    await _settle(hass)
+    sub = next(s for s in entry.subentries.values() if s.unique_id == kitchen)
+    assert sub.data["room_type"] == "bathroom"
+
+    ok = await _call(client, type="heat_habits/remove_room", room_id=kitchen)
+    assert ok["success"]
+    await _settle(hass)
+    assert all(s.unique_id != kitchen for s in entry.subentries.values())
+    assert kitchen not in entry.runtime_data.rooms
+    gone = await _call(client, type="heat_habits/remove_room", room_id=kitchen)
+    assert gone["error"]["code"] == "unknown_room"
+
+
+def test_versions_agree() -> None:
+    manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))["version"]
+    panel = re.search(r'const PANEL_VERSION = "([^"]+)"', (ROOT / "www" / "heat-habits-panel.js").read_text(encoding="utf-8"))
+    assert panel is not None
+    assert manifest == VERSION == panel.group(1)

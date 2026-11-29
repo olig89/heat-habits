@@ -185,6 +185,18 @@ class HeatHabitsConfigFlow(ConfigFlow, domain=DOMAIN):
                                     data_schema=_hub_schema(user_input or entry.data), errors=errors)
 
 
+def options_errors(options: Mapping[str, Any]) -> dict[str, str]:
+    """The limits' errors (the options flow and the sidebar page share them)."""
+    lo, hi, step = options[CONF_CLAMP_MIN], options[CONF_CLAMP_MAX], options[CONF_STEP]
+    if not (LIMIT_LOWEST <= lo <= LIMIT_HIGHEST and LIMIT_LOWEST <= hi <= LIMIT_HIGHEST and 0.1 <= step <= 1.0):
+        return {CONF_CLAMP_MIN: "out_of_range"}
+    if lo >= hi:
+        return {CONF_CLAMP_MAX: "max_not_above_min"}
+    if hi - lo < step:
+        return {CONF_STEP: "step_too_large"}
+    return {}
+
+
 class HeatHabitsOptionsFlow(OptionsFlow):
     """Limits for every room's suggestions (lowest and highest setpoint, step), and whether to
     fetch sunshine from Open-Meteo."""
@@ -196,11 +208,7 @@ class HeatHabitsOptionsFlow(OptionsFlow):
                        CONF_CLAMP_MAX: float(user_input[CONF_CLAMP_MAX]),
                        CONF_STEP: float(user_input[CONF_STEP]),
                        CONF_OPEN_METEO: bool(user_input.get(CONF_OPEN_METEO, DEFAULT_OPEN_METEO))}
-            if options[CONF_CLAMP_MIN] >= options[CONF_CLAMP_MAX]:
-                errors[CONF_CLAMP_MAX] = "max_not_above_min"
-            elif options[CONF_CLAMP_MAX] - options[CONF_CLAMP_MIN] < options[CONF_STEP]:
-                errors[CONF_STEP] = "step_too_large"
-            else:
+            if not (errors := options_errors(options)):
                 return self.async_create_entry(data={**self.config_entry.options, **options})
         values = user_input or self.config_entry.options
 
@@ -212,7 +220,8 @@ class HeatHabitsOptionsFlow(OptionsFlow):
         schema = dict([temp(CONF_CLAMP_MIN, DEFAULT_CLAMP_MIN), temp(CONF_CLAMP_MAX, DEFAULT_CLAMP_MAX)])
         schema[vol.Required(CONF_STEP, default=values.get(CONF_STEP, DEFAULT_STEP))] = NumberSelector(
             NumberSelectorConfig(min=0.1, max=1.0, step=0.1, unit_of_measurement="K", mode=NumberSelectorMode.BOX))
-        schema[vol.Required(CONF_OPEN_METEO, default=values.get(CONF_OPEN_METEO, DEFAULT_OPEN_METEO))] =             BooleanSelector()
+        schema[vol.Required(CONF_OPEN_METEO, default=values.get(CONF_OPEN_METEO, DEFAULT_OPEN_METEO))] = (
+            BooleanSelector())
         return self.async_show_form(step_id="init", data_schema=vol.Schema(schema), errors=errors)
 
 
@@ -350,6 +359,12 @@ def _room_from_input(hass: HomeAssistant, area_id: str, name: str,
     for key in _NOT_STORED:
         data.pop(key, None)
     return data, {}
+
+
+def room_from_input(hass: HomeAssistant, area_id: str, name: str,
+                    user_input: Mapping[str, Any]) -> tuple[dict[str, Any] | None, dict[str, str]]:
+    """``_room_from_input`` for the sidebar page."""
+    return _room_from_input(hass, area_id, name, user_input)
 
 
 def _form_values(data: Mapping[str, Any]) -> dict[str, Any]:

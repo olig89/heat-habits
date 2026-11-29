@@ -1,0 +1,792 @@
+// Heat Habits sidebar panel. Plain web component: no build step, no dependencies.
+// Live data comes from one websocket subscription (heat_habits/subscribe). Everyone can see the
+// rooms, say how one feels (heat_habits/report) and set a room's mode (heat_habits/set_mode).
+// The Settings tab is shown to admins only, and the websocket refuses its changes to anyone else:
+// heat_habits/save_hub, room_defaults, save_room and remove_room write the same config entry and
+// room subentries as Home Assistant's own screens.
+
+// Must match manifest.json and const.py VERSION (a test checks). Compared with the running
+// integration so a tab still holding old page code after an update says so.
+const PANEL_VERSION = "0.1.0";
+
+const MODE_LABEL = { off: "Off", suggest: "Suggest" };
+const MODE_HELP = {
+  off: "Learns nothing and shows nothing. Changes made while it's off are never learnt.",
+  suggest: "Learns from your changes and suggests a setpoint. It never changes the thermostat.",
+};
+const FEELINGS = [
+  ["too_cold", "Too cold", "mdi:snowflake-thermometer"],
+  ["just_right", "Just right", "mdi:thumb-up-outline"],
+  ["too_warm", "Too warm", "mdi:sun-thermometer"],
+];
+const FEELING_LABEL = Object.fromEntries(FEELINGS.map(([k, v]) => [k, v]));
+const EFFECT_LABEL = { works: "Works", weak: "Weak", none: "No effect", unknown: "Not known yet" };
+const EFFECT_HELP = {
+  works: "The room's heating clearly warms it.",
+  weak: "The heating warms the room, but only a little.",
+  none: "The room warms the same with its heating on or off: check the valve.",
+  unknown: "Not enough on/off contrast yet to tell. It needs a few days with the heating both on and off.",
+};
+const SUN_LABEL = { open_meteo: "Open-Meteo", lux: "the light sensor", weather: "the weather's cloud cover", none: "nothing (no sun counted)" };
+const SOURCE_LABEL = { app: "in the app", wall: "at the thermostat", unknown: "from history", automation: "by an automation" };
+const FACADES = [["none", "No main windows / not known"], ["n", "North"], ["ne", "North-east"], ["e", "East"], ["se", "South-east"], ["s", "South"], ["sw", "South-west"], ["w", "West"], ["nw", "North-west"]];
+const FACADE_BEARING = { n: 0, ne: 45, e: 90, se: 135, s: 180, sw: 225, w: 270, nw: 315 };
+const GLASS = [["low", "Little"], ["medium", "Some"], ["high", "Lots (big windows, glass doors)"]];
+const HEATING_TYPE = [["screed_underfloor", "Underfloor in screed"], ["thin_underfloor", "Thin underfloor"], ["radiators", "Radiators"], ["air", "Warm air"]];
+const ROOM_TYPE = [["living", "Living space"], ["bedroom", "Bedroom"], ["bathroom", "Bathroom"]];
+const THERMOSTAT_SENSOR = [["air", "The air"], ["floor", "The floor (a floor probe)"]];
+const ERRORS = {
+  unauthorized: "Only an administrator can change this.",
+  not_set_up: "Heat Habits isn't set up. Add it under Settings → Devices & services.",
+  not_loaded: "Heat Habits isn't running. Check Settings → Devices & services.",
+  unknown_room: "That room no longer exists. Reload the page.",
+  unknown_area: "That area no longer exists.",
+  room_off: "The room is off. Set its mode to Suggest first.",
+  already_configured: "This area is already a room.",
+  no_climate: "This area has no thermostat (climate entity). Add the thermostat to the area first.",
+  no_temperature: "The room needs a temperature: tick a sensor, or use a thermostat that measures the air.",
+  reference_not_source: "The reference sensor must be one of the ticked temperature sensors.",
+  no_outdoor: "Pick an outdoor temperature sensor.",
+  same_as_outdoor: "The flow temperature can't be the outdoor sensor.",
+  max_not_above_min: "The highest setpoint must be above the lowest.",
+  step_too_large: "The step is larger than the range between the limits.",
+  out_of_range: "Setpoints must be between 5 and 35 °C, and the step between 0.1 and 1 K.",
+};
+const ROOM_EMPTY = {
+  climate: "", thermostat_sensor: "air", temperature_sources: [], reference_sensor: null, humidity: null, lux: null,
+  covers: [], floor_probe: null, heating_state: null, occupancy: null, neighbours: [], facade: "none", glass: "medium",
+  heating_type: "radiators", room_type: "living",
+};
+
+const esc = (s) =>
+  String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const num = (v, digits = 1) => (v == null ? "—" : Number(v).toFixed(digits));
+const signed = (v, digits = 1) => (v == null ? "" : `${v > 0 ? "+" : v < 0 ? "−" : "±"}${Math.abs(v).toFixed(digits)}`);
+const options = (list, value) => list.map(([k, v]) => `<option value="${esc(k)}" ${k === value ? "selected" : ""}>${esc(v)}</option>`).join("");
+
+function loadPref(key, fallback) {
+  try {
+    const v = localStorage.getItem("heat-habits:" + key);
+    return v === null ? fallback : JSON.parse(v);
+  } catch (e) {
+    return fallback;
+  }
+}
+function savePref(key, value) {
+  try {
+    localStorage.setItem("heat-habits:" + key, JSON.stringify(value));
+  } catch (e) {
+    /* private window or storage blocked: the view just won't be remembered */
+  }
+}
+function when(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  const t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === new Date().toDateString() ? t : `${d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })} ${t}`;
+}
+function facadeKey(bearing) {
+  if (bearing == null) return "none";
+  let best = "n";
+  let gap = 999;
+  for (const [k, b] of Object.entries(FACADE_BEARING)) {
+    const d = Math.abs(((b - bearing + 540) % 360) - 180);
+    if (d < gap) { gap = d; best = k; }
+  }
+  return best;
+}
+
+// Which entities each picker offers: domains, and device classes (none = any).
+const PICKERS = {
+  outdoor: { label: "Outdoor temperature", domains: ["sensor"], classes: ["temperature"], help: "A sensor outside, out of the sun. Cold glass and heat loss follow it." },
+  weather: { label: "Weather", domains: ["weather"], help: "Optional. Its cloud cover tells how much sun reaches the windows when Open-Meteo is off." },
+  flow_temperature: { label: "Heating flow temperature", domains: ["sensor"], classes: ["temperature"], help: "Optional. The water temperature going to the floor or radiators: a warmer flow heats faster." },
+  price_advice: { label: "Price advice (Watt Window)", domains: ["sensor"], help: "Optional. Not used yet; from v0.3 cheap hours can store heat." },
+  temperature_sources: { label: "Temperature sensors", domains: ["sensor"], classes: ["temperature"], multi: true, help: "Every thermometer in the room counts; each one's bias is learnt. Sensors in the area are ticked, appliances left out." },
+  reference_sensor: { label: "Reference sensor", domains: ["sensor"], classes: ["temperature"], help: "Optional. With two sensors, the one to trust. Empty: the first sensor above." },
+  humidity: { label: "Humidity", domains: ["sensor"], classes: ["humidity"], help: "Optional. Humid air feels a little warmer." },
+  lux: { label: "Light level", domains: ["sensor"], classes: ["illuminance"], help: "Optional. A light sensor near the window; it's used for sunshine before Open-Meteo." },
+  covers: { label: "Blinds and curtains", domains: ["cover"], multi: true, help: "Optional. Closed blinds keep the sun off people." },
+  floor_probe: { label: "Floor temperature", domains: ["sensor"], classes: ["temperature"], help: "Optional. A sensor in or on the floor." },
+  heating_state: { label: "Heating on/off or valve", domains: ["binary_sensor", "sensor", "switch", "valve", "number", "input_boolean"], help: "Optional. The room's valve, actuator or relay. Empty: the thermostat's own heating/idle state." },
+  occupancy: { label: "Occupancy", domains: ["binary_sensor", "input_boolean"], help: "Optional. Which hours count when you say a stretch felt too cold." },
+};
+
+class HeatHabitsPanel extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._tab = loadPref("tab", "rooms");
+    this._roomId = null; // room detail open
+    this._detail = {}; // room id -> {data | loading | error}
+    this._hubDraft = null; // settings: hub sources and limits being changed
+    this._roomDraft = null; // settings: room being added or changed
+    this._notice = null;
+    this._error = null;
+    this._data = null;
+    this._busy = false;
+    this._lastLive = 0;
+    this.shadowRoot.addEventListener("click", (ev) => this._onClick(ev));
+    this.shadowRoot.addEventListener("change", (ev) => this._onChange(ev));
+    this.shadowRoot.addEventListener("input", (ev) => this._onInput(ev));
+  }
+
+  set hass(hass) {
+    const first = !this._hass;
+    this._hass = hass;
+    const mb = this.shadowRoot.querySelector("ha-menu-button");
+    if (mb) mb.hass = hass;
+    if (first) {
+      this._subscribe();
+      this._render();
+      return;
+    }
+    // States change all the time: refresh names and readings, never while editing, at most every 5 s.
+    if (this._editing()) return;
+    const now = Date.now();
+    if (now - this._lastLive > 5000) {
+      this._lastLive = now;
+      this._render();
+    }
+  }
+
+  set narrow(v) {
+    this._narrow = v;
+    const mb = this.shadowRoot.querySelector("ha-menu-button");
+    if (mb) mb.narrow = v;
+  }
+
+  connectedCallback() {
+    if (this._hass && !this._unsub) this._subscribe();
+  }
+
+  disconnectedCallback() {
+    if (this._unsub) {
+      this._unsub.then((u) => u()).catch(() => {});
+      this._unsub = null;
+    }
+  }
+
+  _subscribe() {
+    if (this._unsub) return;
+    this._unsub = this._hass.connection
+      .subscribeMessage(
+        (data) => {
+          this._data = data;
+          this._error = null;
+          if (this._roomId && this._detail[this._roomId]?.data) this._loadDetail(this._roomId, true);
+          if (!this._editing()) this._render();
+        },
+        { type: "heat_habits/subscribe" }
+      )
+      .catch((err) => {
+        this._error = err.message || String(err);
+        this._unsub = null;
+        this._render();
+      });
+  }
+
+  _editing() {
+    return !!(this._hubDraft || this._roomDraft);
+  }
+
+  get _admin() {
+    return !!this._hass?.user?.is_admin;
+  }
+
+  _name(e) {
+    return this._hass.states[e]?.attributes?.friendly_name || e;
+  }
+
+  _areaName(id) {
+    return this._hass.areas?.[id]?.name || id;
+  }
+
+  _areaOf(e) {
+    const ent = this._hass.entities?.[e];
+    if (!ent) return null;
+    return ent.area_id || this._hass.devices?.[ent.device_id]?.area_id || null;
+  }
+
+  async _ws(msg, okText) {
+    this._busy = true;
+    try {
+      const result = await this._hass.callWS(msg);
+      if (okText) this._notice = { text: okText };
+      return result;
+    } catch (err) {
+      this._notice = { text: ERRORS[err.code] || err.message || String(err), bad: true };
+      return null;
+    } finally {
+      this._busy = false;
+      this._render();
+    }
+  }
+
+  // ---- rendering ----
+
+  _render() {
+    if (!this._hass) return;
+    const d = this._data;
+    const admin = this._admin;
+    if (this._tab === "settings" && !admin) this._tab = "rooms";
+    this.shadowRoot.innerHTML = `
+      <style>${STYLES}</style>
+      <div class="toolbar">
+        <ha-menu-button></ha-menu-button>
+        <div class="title">Heat Habits</div>
+      </div>
+      <div class="tabs">
+        <button class="tab ${this._tab === "rooms" ? "on" : ""}" data-tab="rooms">Rooms</button>
+        ${admin ? `<button class="tab ${this._tab === "settings" ? "on" : ""}" data-tab="settings">Settings</button>` : ""}
+      </div>
+      <div class="content">
+        ${d && d.version && d.version !== PANEL_VERSION ? `<div class="card warn">Heat Habits was updated to ${esc(d.version)}, but this page is still the old version (${PANEL_VERSION}). <button class="btn small" data-action="reload">Reload the page</button></div>` : ""}
+        ${this._error ? `<div class="card warn">Couldn't load Heat Habits: ${esc(this._error)}</div>` : ""}
+        ${!d && !this._error ? `<div class="card">Loading…</div>` : ""}
+        ${d && !d.set_up ? `<div class="card">Heat Habits isn't set up. Add it under Settings → Devices &amp; services.</div>` : ""}
+        ${d && d.set_up && !d.loaded ? `<div class="card warn">Heat Habits is set up but not running. Check it under Settings → Devices &amp; services.</div>` : ""}
+        ${this._notice ? `<div class="card notice ${this._notice.bad ? "warn" : ""}">${esc(this._notice.text)} <button class="btn tiny" data-action="dismiss">OK</button></div>` : ""}
+        ${d?.set_up ? this._body(d) : ""}
+      </div>`;
+    const mb = this.shadowRoot.querySelector("ha-menu-button");
+    if (mb) {
+      mb.hass = this._hass;
+      mb.narrow = this._narrow;
+    }
+  }
+
+  _body(d) {
+    if (this._tab === "settings") return this._settings(d);
+    const room = this._roomId && d.rooms.find((r) => r.id === this._roomId);
+    if (room) return this._roomDetail(d, room);
+    this._roomId = null;
+    return this._rooms(d);
+  }
+
+  _rooms(d) {
+    if (!d.rooms.length) {
+      return `<div class="card">No rooms yet. ${this._admin ? `Add one under <a href="#" data-tab="settings">Settings</a>, or on the Heat Habits entry under Settings → Devices &amp; services.` : "An administrator can add them."}</div>`;
+    }
+    const waiting = d.loaded && !d.bootstrapped ? `<div class="card notice">Reading the history Home Assistant kept, to learn from it… This takes a moment after a restart.</div>` : "";
+    return `${waiting}<div class="grid">${d.rooms.map((r) => this._roomCard(r)).join("")}</div>
+      ${this._credit(d)}`;
+  }
+
+  _credit(d) {
+    const used = d.rooms.some((r) => r.state?.sun_source === "open_meteo");
+    return used ? `<p class="explain credit">Sunshine: ${esc(d.sunshine.credit)}.</p>` : "";
+  }
+
+  _modeSelect(room) {
+    return `<select class="pill mode-${esc(room.mode)}" data-action="mode" data-room="${esc(room.id)}" title="${esc(MODE_HELP[room.mode] || "")}" aria-label="Mode for ${esc(room.name)}">
+      ${Object.entries(MODE_LABEL).map(([k, v]) => `<option value="${k}" ${k === room.mode ? "selected" : ""}>${v}</option>`).join("")}
+    </select>`;
+  }
+
+  _feelButtons(room) {
+    return `<div class="feelrow">${FEELINGS.map(([k, label, icon]) => `<button class="btn small feel" data-action="feel" data-feeling="${k}" data-room="${esc(room.id)}" ${this._busy ? "disabled" : ""}><ha-icon icon="${icon}"></ha-icon> ${label}</button>`).join("")}</div>`;
+  }
+
+  _roomCard(room) {
+    const s = room.state;
+    const head = `<div class="roomhead"><div class="roomname">${esc(room.name)}</div>${this._modeSelect(room)}</div>`;
+    if (room.mode === "off") {
+      return `<div class="card room off">${head}<div class="meta">Off: learning nothing, showing nothing.</div></div>`;
+    }
+    if (!s) {
+      return `<div class="card room">${head}<div class="meta">Waiting for its first step…</div></div>`;
+    }
+    const g = s.suggestion;
+    return `<div class="card room" data-action="open" data-room="${esc(room.id)}" tabindex="0" role="button" aria-label="Open ${esc(room.name)}">
+      ${head}
+      <div class="figures">
+        <div><div class="label">Temperature</div><div class="big">${num(s.temperature)}<small> °C</small></div></div>
+        <div><div class="label">Feels like</div><div class="big">${num(s.feels_like?.value)}<small> °C</small></div></div>
+        <div class="sugg"><div class="label">Suggested setpoint</div><div class="big accent">${num(g?.setpoint)}<small> °C</small></div></div>
+      </div>
+      ${g ? `<div class="explanation">${esc(g.explanation)}</div>` : `<div class="meta">${esc((s.notes || []).join("; ") || "No suggestion yet.")}</div>`}
+      <div class="chips">
+        <span class="chip" title="${esc(EFFECT_HELP[s.heating_effect] || "")}"><ha-icon icon="mdi:radiator"></ha-icon> Heating: ${esc(EFFECT_LABEL[s.heating_effect] || s.heating_effect)}</span>
+        ${s.time_to_temperature != null ? `<span class="chip"><ha-icon icon="mdi:timer-sand"></ha-icon> ${s.time_to_temperature === 0 ? "At temperature" : `${s.time_to_temperature} min to temperature`}</span>` : ""}
+        <span class="chip" title="How often the suggestion matched what was then set by hand, last 14 days"><ha-icon icon="mdi:handshake-outline"></ha-icon> Agreement: ${s.agreement == null ? `needs 10 changes (${s.agreement_n})` : `${num(s.agreement, 0)} % of ${s.agreement_n}`}</span>
+      </div>
+      ${this._feelButtons(room)}
+    </div>`;
+  }
+
+  _roomDetail(d, room) {
+    const s = room.state;
+    const g = s?.suggestion;
+    const f = s?.feels_like;
+    const det = this._detail[room.id];
+    const back = `<div class="detailhead"><button class="btn small" data-action="back"><ha-icon icon="mdi:arrow-left"></ha-icon> Rooms</button></div>`;
+    const head = `<div class="roomhead"><div class="roomname big">${esc(room.name)}</div>${this._modeSelect(room)}</div>`;
+    if (!s) return `${back}<div class="card">${head}<div class="meta">${room.mode === "off" ? "Off: learning nothing, showing nothing." : "Waiting for its first step…"}</div></div>`;
+    const lessons = det?.data?.lessons || [];
+    const reports = det?.data?.reports || [];
+    const fit = det?.data?.fit;
+    return `${back}
+      <div class="card">${head}
+        <div class="figures">
+          <div><div class="label">Temperature</div><div class="big">${num(s.temperature)}<small> °C</small></div></div>
+          <div><div class="label">Feels like</div><div class="big">${num(f?.value)}<small> °C</small></div></div>
+          <div class="sugg"><div class="label">Suggested setpoint</div><div class="big accent">${num(g?.setpoint)}<small> °C</small></div></div>
+        </div>
+        ${this._feelButtons(room)}
+        <div class="meta">Updated ${esc(when(s.time))}.</div>
+      </div>
+      <div class="twocol">
+        <div class="card">
+          <h2 class="inline">Why ${num(g?.setpoint)} °C</h2>
+          ${g ? `<div class="explanation">${esc(g.explanation)}</div>
+            <ul class="reasons">${g.reasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>
+            <div class="meta">Time slot: ${esc(g.slot)} · ${g.lessons} lesson${g.lessons === 1 ? "" : "s"} behind it · confidence ${num(100 * (g.confidence || 0), 0)} % · to feel like ${num(g.preferred_feels_like)} °C</div>` : `<div class="meta">No suggestion yet.</div>`}
+          ${(s.notes || []).length ? `<div class="meta hint">${s.notes.map(esc).join("<br>")}</div>` : ""}
+        </div>
+        <div class="card">
+          <h2 class="inline">Feels like ${num(f?.value)} °C</h2>
+          ${f ? `<table class="plain">${f.parts.map((p) => `<tr><td>${esc(p.text)}</td><td class="num">${p.delta == null ? "" : `${signed(p.delta, 2)} K`}</td></tr>`).join("")}
+            <tr><td><b>Correction to the air</b></td><td class="num"><b>${signed(f.correction, 2)} K</b></td></tr></table>
+            <div class="meta">Sunshine from ${esc(SUN_LABEL[s.sun_source] || s.sun_source || "nothing")}.</div>` : `<div class="meta">No room temperature now.</div>`}
+        </div>
+        <div class="card">
+          <h2 class="inline">Thermometers</h2>
+          <table class="plain"><tr><th>Sensor</th><th class="num">Reads</th><th class="num">Bias</th><th class="num">Weight</th></tr>
+          ${s.sources.map((x) => `<tr title="${esc(x.reason)}"><td>${esc(this._name(x.entity_id))}<div class="meta">${esc(x.reason)}</div></td><td class="num">${num(x.reading)}</td><td class="num">${signed(x.bias)}</td><td class="num">${num(100 * (x.weight || 0), 0)} %</td></tr>`).join("")}</table>
+        </div>
+        <div class="card">
+          <h2 class="inline">Heating</h2>
+          <div><b>${esc(EFFECT_LABEL[s.heating_effect] || s.heating_effect)}</b>: ${esc(EFFECT_HELP[s.heating_effect] || "")}</div>
+          ${fit ? `<div class="meta">${esc(fit.reason || "")}${fit.days_used != null ? ` · ${num(fit.days_used)} days used` : ""}${fit.lag_minutes != null ? ` · responds after ${fit.lag_minutes} min` : ""}${fit.r2 != null ? ` · fit R² ${num(fit.r2, 2)}` : ""}</div>` : ""}
+          <div class="meta">Heat-up rate: ${s.heat_up_rate == null ? "not known yet" : `${signed(s.heat_up_rate, 2)} K/h with the heating on`} · Time to temperature: ${s.time_to_temperature == null ? "not known yet" : `${s.time_to_temperature} min`}</div>
+          <div class="meta">Agreement: ${s.agreement == null ? `not yet (${s.agreement_n} of the 10 changes it needs in 14 days)` : `${num(s.agreement, 0)} % of ${s.agreement_n} changes`}</div>
+        </div>
+      </div>
+      <div class="card">
+        <h2 class="inline">What it learnt</h2>
+        ${det?.loading ? `<div class="meta">Loading…</div>` : ""}
+        ${det?.error ? `<div class="warntext">${esc(det.error)}</div>` : ""}
+        ${det?.data ? (lessons.length ? `<ul class="activity">${lessons.map((x) => `<li><span class="t">${esc(when(x.time))}</span>${esc(x.text)}</li>`).join("")}</ul>
+          ${det.data.lesson_count > lessons.length ? `<div class="meta">The last ${lessons.length} of ${det.data.lesson_count}.</div>` : ""}` : `<div class="meta">No lessons yet. Every change at the thermostat or in the app is one.</div>`) : ""}
+        <h3>Reports</h3>
+        ${det?.data ? (reports.length ? `<ul class="activity">${reports.map((r) => `<li><span class="t">${esc(when(r.made_at))}</span>${esc(r.text)}</li>`).join("")}</ul>` : `<div class="meta">None yet.</div>`) : ""}
+      </div>
+      ${s.sun_source === "open_meteo" ? `<p class="explain credit">Sunshine: ${esc(d.sunshine.credit)}.</p>` : ""}`;
+  }
+
+  async _loadDetail(roomId, quiet) {
+    if (!quiet) this._detail[roomId] = { loading: true };
+    try {
+      const data = await this._hass.callWS({ type: "heat_habits/room_detail", room_id: roomId });
+      this._detail[roomId] = { data };
+    } catch (err) {
+      this._detail[roomId] = { error: ERRORS[err.code] || err.message || String(err) };
+    }
+    if (!this._editing()) this._render();
+  }
+
+  // ---- settings ----
+
+  _settings(d) {
+    if (this._hubDraft) return this._hubForm(d);
+    if (this._roomDraft) return this._roomForm(d);
+    const hub = d.hub;
+    const o = d.options;
+    const taken = new Set(d.rooms.map((r) => r.id));
+    const free = Object.values(this._hass.areas || {}).filter((a) => !taken.has(a.area_id)).sort((a, b) => a.name.localeCompare(b.name));
+    return `
+      <h2>Rooms</h2>
+      <div class="card">
+        ${d.rooms.length ? `<table class="plain">${d.rooms.map((r) => `<tr><td><b>${esc(r.name)}</b><div class="meta">${esc(this._name(r.config.climate))} · ${(r.config.temperature_sources || []).length} more thermometer${(r.config.temperature_sources || []).length === 1 ? "" : "s"} · ${esc((HEATING_TYPE.find(([k]) => k === r.config.heating_type) || [, r.config.heating_type])[1])} · ${esc(MODE_LABEL[r.mode] || "")}</div></td>
+          <td class="actions"><button class="btn tiny" data-action="edit-room" data-room="${esc(r.id)}">Change</button> <button class="btn tiny danger" data-action="remove-room" data-room="${esc(r.id)}">Remove</button></td></tr>`).join("")}</table>` : `<div class="meta">No rooms yet.</div>`}
+        <div class="row">
+          <label class="inline">Add the area <select data-action="pick-area"><option value="">Choose an area…</option>${free.map((a) => `<option value="${esc(a.area_id)}">${esc(a.name)}</option>`).join("")}</select></label>
+        </div>
+        <p class="explain">One room per area. Its thermostat and thermometers are found from the area.</p>
+      </div>
+      <h2>The house</h2>
+      <div class="card settings-summary">
+        <div>Outdoor temperature: <b>${esc(this._name(hub.outdoor))}</b></div>
+        <div>Weather: ${hub.weather ? esc(this._name(hub.weather)) : "<span class='muted'>none</span>"}</div>
+        <div>Heating flow temperature: ${hub.flow_temperature ? esc(this._name(hub.flow_temperature)) : "<span class='muted'>none</span>"}</div>
+        <div>Price advice: ${hub.price_advice ? esc(this._name(hub.price_advice)) : "<span class='muted'>none</span>"}</div>
+        <div>Suggestions between <b>${num(o.clamp_min)}</b> and <b>${num(o.clamp_max)} °C</b>, in steps of <b>${esc(o.step)} K</b></div>
+        <div>Sunshine from Open-Meteo: <b>${o.open_meteo ? "on" : "off"}</b>${o.open_meteo ? this._sunState(d.sunshine) : ""}</div>
+        <div class="row"><button class="btn small" data-action="edit-hub">Change</button></div>
+      </div>
+      <p class="explain">Settings are only shown to administrators. Everyone who can open this page can see the rooms, say how one feels and set a room's mode. The same settings are on the Heat Habits entry under Settings → Devices &amp; services.</p>`;
+  }
+
+  _sunState(sun) {
+    if (sun.error) return ` <span class="warntext">(couldn't reach it${sun.fetched_at ? `; data from ${esc(when(sun.fetched_at))} kept` : ""})</span>`;
+    return sun.fetched_at ? ` <span class="muted">(last fetched ${esc(when(sun.fetched_at))})</span>` : "";
+  }
+
+  // An entity picker: chosen chips plus a search list (Room Routines' style).
+  _picker(draft, key) {
+    const spec = PICKERS[key];
+    const value = draft[key];
+    const chosen = spec.multi ? value || [] : value ? [value] : [];
+    return `<fieldset class="picker"><legend>${esc(spec.label)}</legend>
+      <span class="help">${esc(spec.help)}</span>
+      <div class="chips">${chosen.map((e) => `<span class="chip sel">${esc(this._name(e))} <button class="x" data-pick-remove="${esc(key)}" data-entity="${esc(e)}" aria-label="Remove ${esc(this._name(e))}">×</button></span>`).join("") || `<span class="meta">None chosen</span>`}</div>
+      ${spec.multi || !value ? `<input type="search" placeholder="Search…" value="${esc(draft.search[key] || "")}" data-pick-search="${esc(key)}">
+      <div class="options" data-options="${esc(key)}">${this._pickerOptions(draft, key)}</div>` : ""}
+    </fieldset>`;
+  }
+
+  _pickerOptions(draft, key) {
+    const spec = PICKERS[key];
+    const value = draft[key];
+    const chosen = spec.multi ? value || [] : value ? [value] : [];
+    const query = (draft.search[key] || "").toLowerCase();
+    const area = draft.area_id;
+    const inArea = (e) => area && this._areaOf(e) === area;
+    const fits = (e) => {
+      if (!spec.domains.includes(e.split(".")[0])) return false;
+      if (!spec.classes) return true;
+      return spec.classes.includes(this._hass.states[e]?.attributes?.device_class);
+    };
+    const matches = Object.keys(this._hass.states)
+      .filter((e) => fits(e) && !chosen.includes(e))
+      .filter((e) => (query ? (this._name(e) + " " + e).toLowerCase().includes(query) : !area || inArea(e)))
+      .sort((a, b) => (inArea(b) ? 1 : 0) - (inArea(a) ? 1 : 0) || this._name(a).localeCompare(this._name(b)))
+      .slice(0, 30);
+    const empty = query ? "Nothing matches." : area ? "Nothing else in this area. Search to find more." : "Search to find one.";
+    return matches.map((e) => `<button class="option" data-pick-add="${esc(key)}" data-entity="${esc(e)}">${esc(this._name(e))} <small>${esc(e)}${inArea(e) ? " · in this area" : ""}</small></button>`).join("") || `<span class="meta">${empty}</span>`;
+  }
+
+  _hubForm(d) {
+    const h = this._hubDraft;
+    const n = (key, label, unit, step) => `<label>${label}<span class="inputunit"><input type="number" step="${step}" value="${esc(h[key])}" data-hub-field="${key}"> ${unit}</span></label>`;
+    return `
+      <div class="detailhead"><button class="btn small" data-action="hub-cancel"><ha-icon icon="mdi:arrow-left"></ha-icon> Back</button></div>
+      <div class="card form">
+        <h2 class="inline">The house</h2>
+        ${this._picker(h, "outdoor")}
+        ${this._picker(h, "weather")}
+        ${this._picker(h, "flow_temperature")}
+        ${this._picker(h, "price_advice")}
+        <div class="twocol">
+          ${n("clamp_min", "Lowest setpoint", "°C", 0.5)}
+          ${n("clamp_max", "Highest setpoint", "°C", 0.5)}
+          ${n("step", "Step", "K", 0.1)}
+        </div>
+        <span class="help">Suggestions stay within the limits and are rounded to the step, like the thermostat's own buttons.</span>
+        <fieldset><legend>Sunshine</legend>
+          <label class="inline"><input type="checkbox" data-hub-field="open_meteo" ${h.open_meteo ? "checked" : ""}> Use Open-Meteo for sunshine</label>
+          <span class="help">How much sun reaches each room's windows, hour by hour. To get it, your home's approximate location (rounded to about 1 km) is sent to Open-Meteo about once an hour. Free, no account. Off: rooms use a light sensor or the weather's cloud cover instead. ${esc(d.sunshine.credit)}.</span>
+        </fieldset>
+        <div class="row">
+          <button class="btn primary" data-action="hub-save" ${this._busy ? "disabled" : ""}>Save</button>
+          <button class="btn" data-action="hub-cancel">Cancel</button>
+        </div>
+        <p class="explain">Saving restarts Heat Habits for a moment; nothing it learnt is lost.</p>
+      </div>`;
+  }
+
+  _roomForm(d) {
+    const r = this._roomDraft;
+    const areas = Object.values(this._hass.areas || {}).filter((a) => a.area_id !== r.area_id).sort((a, b) => a.name.localeCompare(b.name));
+    const climates = [...new Set([...(r.climates || []), r.climate].filter(Boolean))];
+    const sel = (key, list, label, help) => `<label>${label}<select data-room-field="${key}">${options(list, r[key])}</select>${help ? `<span class="help">${esc(help)}</span>` : ""}</label>`;
+    return `
+      <div class="detailhead"><button class="btn small" data-action="room-cancel"><ha-icon icon="mdi:arrow-left"></ha-icon> Back</button></div>
+      <div class="card form">
+        <h2 class="inline">${r.new ? `Add ${esc(r.name)}` : `Change ${esc(r.name)}`}</h2>
+        ${r.error ? `<div class="warntext">${esc(r.error)}</div>` : ""}
+        <label>Thermostat <select data-room-field="climate">${climates.length ? "" : `<option value="">No thermostat in this area</option>`}${climates.map((c) => `<option value="${esc(c)}" ${c === r.climate ? "selected" : ""}>${esc(this._name(c))}</option>`).join("")}</select>
+          <span class="help">The room's real thermostat. Heat Habits only reads it.</span></label>
+        ${sel("thermostat_sensor", THERMOSTAT_SENSOR, "Thermostat measures", "The floor: the thermostat regulates on a floor probe, so its reading is not the air.")}
+        ${this._picker(r, "temperature_sources")}
+        ${this._picker(r, "reference_sensor")}
+        <div class="twocol">
+          <div>${this._picker(r, "humidity")}</div>
+          <div>${this._picker(r, "lux")}</div>
+          <div>${this._picker(r, "floor_probe")}</div>
+          <div>${this._picker(r, "heating_state")}</div>
+          <div>${this._picker(r, "occupancy")}</div>
+          <div>${this._picker(r, "covers")}</div>
+        </div>
+        <fieldset><legend>Shares air with</legend>
+          <span class="help">Optional. Open-plan areas or halls whose warmth reaches this room.</span>
+          <div class="roomticks">${areas.map((a) => `<label class="inline"><input type="checkbox" data-neighbour="${esc(a.area_id)}" ${r.neighbours.includes(a.area_id) ? "checked" : ""}> ${esc(a.name)}</label>`).join("") || `<span class="meta">No other areas.</span>`}</div>
+        </fieldset>
+        <div class="twocol">
+          ${sel("facade", FACADES, "Main windows face", "The direction the room's biggest windows look out to, for sun.")}
+          ${sel("glass", GLASS, "Amount of glass", "Lots of glass feels colder on a frosty day.")}
+          ${sel("heating_type", HEATING_TYPE, "Heating", "A screed floor is slow, radiators are quick.")}
+          ${sel("room_type", ROOM_TYPE, "Room type", "In a bathroom the floor counts more.")}
+        </div>
+        <div class="row">
+          <button class="btn primary" data-action="room-save" ${this._busy || !climates.length ? "disabled" : ""}>${r.new ? "Add the room" : "Save"}</button>
+          <button class="btn" data-action="room-cancel">Cancel</button>
+        </div>
+        <p class="explain">Saving restarts Heat Habits for a moment; nothing it learnt is lost. ${r.new ? "A new room starts in Suggest and learns from the history Home Assistant kept." : ""}</p>
+      </div>`;
+  }
+
+  _startHubDraft(d) {
+    this._hubDraft = { ...d.hub, ...d.options, search: {} };
+  }
+
+  async _startRoomDraft(d, areaId) {
+    const room = d.rooms.find((r) => r.id === areaId);
+    if (room) {
+      const c = room.config;
+      this._roomDraft = {
+        new: false, area_id: areaId, name: room.name, search: {}, climates: [c.climate],
+        ...ROOM_EMPTY, ...JSON.parse(JSON.stringify(c)), facade: facadeKey(c.facade),
+      };
+      this._render();
+      return;
+    }
+    const defaults = await this._ws({ type: "heat_habits/room_defaults", area_id: areaId });
+    if (!defaults) return;
+    if (defaults.taken) {
+      this._notice = { text: ERRORS.already_configured, bad: true };
+      this._render();
+      return;
+    }
+    this._roomDraft = {
+      ...ROOM_EMPTY, new: true, area_id: areaId, name: defaults.area_name || this._areaName(areaId), search: {},
+      climates: defaults.climates, climate: defaults.climates[0] || "",
+      temperature_sources: [...defaults.temperature_sources], floor_probe: defaults.floor_probe,
+      error: defaults.climates.length ? null : ERRORS.no_climate,
+    };
+    this._render();
+  }
+
+  _roomPayload(r) {
+    const out = {};
+    for (const key of Object.keys(ROOM_EMPTY)) out[key] = r[key] ?? ROOM_EMPTY[key];
+    return out;
+  }
+
+  // ---- events ----
+
+  _onClick(ev) {
+    const t = ev.target.closest("[data-tab],[data-action],[data-pick-add],[data-pick-remove]");
+    if (!t) return;
+    if (t.tagName === "SELECT" || t.tagName === "INPUT") return; // handled on change
+    const d = this._data;
+    if (t.dataset.tab) {
+      ev.preventDefault();
+      this._tab = t.dataset.tab;
+      savePref("tab", this._tab);
+      this._roomId = null;
+      this._render();
+      return;
+    }
+    const draft = this._roomDraft || this._hubDraft;
+    if (t.dataset.pickAdd && draft) {
+      const key = t.dataset.pickAdd;
+      if (PICKERS[key].multi) draft[key] = [...(draft[key] || []), t.dataset.entity];
+      else draft[key] = t.dataset.entity;
+      draft.search[key] = "";
+      this._render();
+      return;
+    }
+    if (t.dataset.pickRemove && draft) {
+      const key = t.dataset.pickRemove;
+      if (PICKERS[key].multi) draft[key] = (draft[key] || []).filter((e) => e !== t.dataset.entity);
+      else draft[key] = null;
+      this._render();
+      return;
+    }
+    const room = t.dataset.room;
+    switch (t.dataset.action) {
+      case "reload":
+        location.reload();
+        break;
+      case "dismiss":
+        this._notice = null;
+        this._render();
+        break;
+      case "open":
+        if (ev.target.closest("button, select")) return;
+        this._roomId = room;
+        this._loadDetail(room);
+        this._render();
+        break;
+      case "back":
+        this._roomId = null;
+        this._render();
+        break;
+      case "feel": {
+        ev.stopPropagation();
+        const feeling = t.dataset.feeling;
+        const name = d.rooms.find((r) => r.id === room)?.name || room;
+        this._ws({ type: "heat_habits/report", room_id: room, feeling }, `Noted: ${name} feels ${FEELING_LABEL[feeling].toLowerCase()}. The suggestion takes it into account now.`).then(() => {
+          if (this._roomId === room) this._loadDetail(room, true);
+        });
+        break;
+      }
+      case "edit-hub":
+        this._startHubDraft(d);
+        this._render();
+        break;
+      case "hub-cancel":
+        this._hubDraft = null;
+        this._render();
+        break;
+      case "hub-save": {
+        const h = this._hubDraft;
+        const msg = {
+          type: "heat_habits/save_hub",
+          hub: { outdoor: h.outdoor || "", weather: h.weather || null, flow_temperature: h.flow_temperature || null, price_advice: h.price_advice || null },
+          options: { clamp_min: Number(h.clamp_min), clamp_max: Number(h.clamp_max), step: Number(h.step), open_meteo: !!h.open_meteo },
+        };
+        this._ws(msg, "Saved. Heat Habits restarts with the new settings.").then((ok) => {
+          if (ok) { this._hubDraft = null; this._render(); }
+        });
+        break;
+      }
+      case "edit-room":
+        this._startRoomDraft(d, room);
+        break;
+      case "remove-room": {
+        const name = d.rooms.find((r) => r.id === room)?.name || room;
+        if (!confirm(`Remove ${name}? What Heat Habits learnt about it is deleted.`)) return;
+        this._ws({ type: "heat_habits/remove_room", room_id: room }, `${name} removed.`);
+        break;
+      }
+      case "room-cancel":
+        this._roomDraft = null;
+        this._render();
+        break;
+      case "room-save": {
+        const r = this._roomDraft;
+        this._ws({ type: "heat_habits/save_room", area_id: r.area_id, new: r.new, room: this._roomPayload(r) },
+          r.new ? `${r.name} added. It learns from the history Home Assistant kept.` : `${r.name} saved.`).then((ok) => {
+          if (ok) { this._roomDraft = null; this._render(); }
+        });
+        break;
+      }
+    }
+  }
+
+  _onChange(ev) {
+    const t = ev.target;
+    const d = this._data;
+    if (t.dataset.action === "mode") {
+      this._ws({ type: "heat_habits/set_mode", room_id: t.dataset.room, mode: t.value });
+      return;
+    }
+    if (t.dataset.action === "pick-area") {
+      if (t.value) this._startRoomDraft(d, t.value);
+      return;
+    }
+    if (t.dataset.hubField && this._hubDraft) {
+      this._hubDraft[t.dataset.hubField] = t.type === "checkbox" ? t.checked : t.value;
+      return;
+    }
+    if (t.dataset.roomField && this._roomDraft) {
+      this._roomDraft[t.dataset.roomField] = t.value;
+      return;
+    }
+    if (t.dataset.neighbour && this._roomDraft) {
+      const r = this._roomDraft;
+      r.neighbours = t.checked ? [...new Set([...r.neighbours, t.dataset.neighbour])] : r.neighbours.filter((a) => a !== t.dataset.neighbour);
+    }
+  }
+
+  _onInput(ev) {
+    const t = ev.target;
+    const key = t.dataset.pickSearch;
+    const draft = this._roomDraft || this._hubDraft;
+    if (!key || !draft) return;
+    draft.search[key] = t.value;
+    const box = this.shadowRoot.querySelector(`[data-options="${key}"]`);
+    if (box) box.innerHTML = this._pickerOptions(draft, key);
+  }
+}
+
+const STYLES = `
+  :host { display:block; background: var(--primary-background-color); min-height:100vh; color: var(--primary-text-color); font-family: var(--paper-font-body1_-_font-family, Roboto, sans-serif); }
+  .toolbar { display:flex; align-items:center; gap:12px; height:56px; padding:0 8px; background: var(--app-header-background-color, var(--primary-color)); color: var(--app-header-text-color, #fff); }
+  .toolbar .title { font-size:20px; flex:1; }
+  .tabs { display:flex; gap:4px; padding:8px 16px 0; border-bottom:1px solid var(--divider-color); background: var(--card-background-color); }
+  .tab { font:inherit; font-size:14px; background:none; border:none; border-bottom:2px solid transparent; padding:8px 12px; cursor:pointer; color: var(--secondary-text-color); }
+  .tab.on { color: var(--primary-color); border-bottom-color: var(--primary-color); }
+  .content { padding:16px; max-width:1200px; margin:0 auto; }
+  h2 { font-size:16px; font-weight:500; margin:20px 0 8px; }
+  h2.inline { margin-top:0; }
+  h3 { font-size:14px; font-weight:500; margin:16px 0 4px; }
+  a { color: var(--primary-color); }
+  .card { background: var(--card-background-color); border-radius: var(--ha-card-border-radius, 12px); box-shadow: var(--ha-card-box-shadow, none); border:1px solid var(--divider-color); padding:16px; margin-bottom:12px; }
+  .card.warn { border-color: var(--error-color, #db4437); }
+  .card.notice { border-color: var(--primary-color); display:flex; align-items:center; justify-content:space-between; gap:12px; }
+  .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap:12px; }
+  .grid .card { margin:0; }
+  .twocol { display:grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap:0 12px; }
+  .room[data-action="open"] { cursor:pointer; }
+  .room[data-action="open"]:hover, .room[data-action="open"]:focus-visible { border-color: var(--primary-color); outline:none; }
+  .room.off { opacity:.75; }
+  .roomhead { display:flex; justify-content:space-between; align-items:flex-start; gap:8px; margin-bottom:8px; }
+  .roomname { font-size:18px; font-weight:500; }
+  .roomname.big { font-size:22px; }
+  .figures { display:grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap:8px; margin:4px 0 8px; }
+  .label { font-size:12px; color: var(--secondary-text-color); }
+  .big { font-size:26px; font-weight:400; font-variant-numeric: tabular-nums; }
+  .big small { font-size:14px; color: var(--secondary-text-color); }
+  .big.accent { color: var(--primary-color); }
+  .explanation { font-size:14px; line-height:1.45; margin:6px 0; }
+  .reasons { margin:6px 0; padding-left:20px; font-size:14px; line-height:1.45; }
+  .meta { color: var(--secondary-text-color); font-size:13px; margin-top:4px; }
+  .meta.hint { color: var(--warning-color, #ffa600); }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  .chip { display:inline-flex; align-items:center; gap:4px; font-size:12.5px; padding:3px 9px; border-radius:12px; background: var(--secondary-background-color); }
+  .chip ha-icon { --mdc-icon-size:16px; color: var(--secondary-text-color); }
+  .chip.sel { font-size:13px; }
+  .chip .x { font:inherit; background:none; border:none; cursor:pointer; color: var(--secondary-text-color); padding:0 2px; }
+  .feelrow { display:flex; flex-wrap:wrap; gap:6px; margin-top:12px; }
+  .pill { font:inherit; font-size:12px; border-radius:12px; padding:3px 8px; border:1px solid var(--divider-color); background: var(--secondary-background-color); color: var(--primary-text-color); }
+  .pill.mode-suggest { background: color-mix(in srgb, var(--success-color, #43a047) 20%, var(--card-background-color)); border-color: var(--success-color, #43a047); }
+  .pill.mode-off { opacity:.7; }
+  table { border-collapse:collapse; width:100%; font-size:14px; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--divider-color); vertical-align:top; }
+  th { font-weight:500; color: var(--secondary-text-color); white-space:nowrap; }
+  td.num, th.num { text-align:right; font-variant-numeric: tabular-nums; white-space:nowrap; }
+  td.actions { white-space:nowrap; text-align:right; }
+  .activity { list-style:none; padding:0; margin:8px 0 0; font-size:13px; max-height:360px; overflow:auto; }
+  .activity li { padding:4px 0; border-bottom:1px solid var(--divider-color); }
+  .activity .t { font-variant-numeric: tabular-nums; color: var(--secondary-text-color); margin-right:8px; }
+  .detailhead { margin-bottom:12px; }
+  .explain { color: var(--secondary-text-color); font-size:13px; line-height:1.45; }
+  .credit { margin-top:16px; }
+  .warntext { color: var(--warning-color, #ffa600); }
+  .muted { color: var(--secondary-text-color); }
+  .settings-summary > div { margin:4px 0; font-size:14px; }
+  label { display:flex; flex-direction:column; gap:4px; font-size:14px; margin-bottom:12px; }
+  label.inline { flex-direction:row; align-items:center; gap:6px; margin:0 12px 6px 0; display:inline-flex; }
+  .help { color: var(--secondary-text-color); font-size:12px; }
+  input[type=text], input[type=number], input[type=search], select { font:inherit; font-size:14px; padding:8px; border-radius:6px; border:1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-text-color); }
+  input[type=number] { width:110px; }
+  .inputunit { display:flex; align-items:center; gap:6px; }
+  fieldset { border:1px solid var(--divider-color); border-radius:8px; padding:8px 12px 12px; margin:0 0 12px; }
+  legend { font-size:14px; padding:0 4px; }
+  .picker input[type=search] { width:100%; box-sizing:border-box; margin-top:8px; }
+  .options { display:flex; flex-direction:column; max-height:200px; overflow:auto; margin-top:6px; }
+  .option { font:inherit; text-align:left; background:none; border:none; border-bottom:1px solid var(--divider-color); padding:6px 4px; cursor:pointer; color: var(--primary-text-color); }
+  .option:hover, .option:focus-visible { background: var(--secondary-background-color); }
+  .option small { color: var(--secondary-text-color); }
+  .roomticks { display:flex; flex-wrap:wrap; gap:4px 12px; }
+  .row { display:flex; gap:8px; align-items:center; margin-top:12px; flex-wrap:wrap; }
+  .btn { font:inherit; font-size:14px; padding:8px 16px; border-radius:8px; border:1px solid var(--primary-color); background:none; color: var(--primary-color); cursor:pointer; display:inline-flex; align-items:center; gap:4px; }
+  .btn:disabled { opacity:.5; cursor:wait; }
+  .btn.small { padding:5px 12px; font-size:13px; }
+  .btn.tiny { padding:2px 8px; font-size:12px; border-radius:6px; }
+  .btn.primary { background: var(--primary-color); color: var(--text-primary-color, #fff); }
+  .btn.danger { border-color: var(--error-color, #db4437); color: var(--error-color, #db4437); }
+  .btn ha-icon { --mdc-icon-size:18px; }
+  @media (max-width: 600px) {
+    .content { padding:8px; }
+    .figures { grid-template-columns: repeat(3, minmax(0,1fr)); }
+    .big { font-size:22px; }
+  }
+`;
+
+// A tab still open during an update can load the new file next to the old one.
+if (!customElements.get("heat-habits-panel")) customElements.define("heat-habits-panel", HeatHabitsPanel);
