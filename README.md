@@ -1,24 +1,81 @@
-# Heat Habits
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/olig89/heat-habits/main/custom_components/heat_habits/brand/dark_logo.png">
+    <img alt="Heat Habits" src="https://raw.githubusercontent.com/olig89/heat-habits/main/custom_components/heat_habits/brand/logo.png" height="72">
+  </picture>
+</p>
 
-A learning thermostat for Home Assistant. It learns each room's preferred
-temperature from the changes you make, blends every thermometer in the room
-(and stops trusting one in direct sun), learns how fast each room heats (built
-for slow systems like underfloor heating on screed), and suggests or sets
-setpoints that feel right and arrive on time. It works with
-[Watt Window](https://github.com/olig89/watt-window) instead of fighting it.
+<p align="center">
+  <a href="https://hacs.xyz/docs/faq/custom_repositories/"><img alt="HACS custom repository" src="https://img.shields.io/badge/HACS-custom-41BDF5"></a>
+  <a href="https://github.com/olig89/heat-habits/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/olig89/heat-habits?color=A2477E"></a>
+  <img alt="Home Assistant 2026.9 or later" src="https://img.shields.io/badge/Home%20Assistant-2026.9%2B-18BCF2">
+  <a href="https://github.com/olig89/heat-habits/actions/workflows/tests.yml"><img alt="Tests" src="https://github.com/olig89/heat-habits/actions/workflows/tests.yml/badge.svg"></a>
+</p>
 
-**Status: design only. Nothing to install yet.** Read the design in
-[docs/design.md](docs/design.md); the v0.1 build plan is in
-[docs/v0.1-plan.md](docs/v0.1-plan.md).
+Learns how warm each room should feel from the changes you make, and suggests the setpoint that gets it there, with the reasons in plain words. It's built for slow heating like underfloor heating on screed, where a thermostat set by feel is always a few hours behind.
+
+**Version 0.1 only suggests.** It watches, learns and explains; it never changes a thermostat. Letting a room set its own thermostat comes in a later version, room by room, once its suggestions match what you would have set.
+
+## What it does
+
+For each room you add:
+
+- **Temperature:** one reading from every thermometer in the room. A sensor that always reads high (an air purifier, say) is corrected; one that sits in the sun stops counting while the sun is on it.
+- **Feels like:** the room temperature corrected for what you feel but a thermometer doesn't: cold glass, a warm floor, sun through the windows. A room with big windows on a frosty day feels colder than its number.
+- **Suggested setpoint:** what to set the thermostat to so the room feels the way you usually want it at this time of day. Its attributes explain why, for example: *"22.5: you set 22.5 on 6 of the last 8 Tuesdays at 07:00; it's −5 °C outside and the windows feel 0.4 K colder, so the thermostat gets 22.9."*
+- **Time to temperature** and **heat-up rate:** how long the room takes to warm, learned from its own history.
+- **Heating effect:** whether turning the room's heating on actually warms it (works / weak / no effect / not known yet). Handy for finding a valve that does nothing.
+- **Agreement:** how often the suggestion matched what you then set by hand.
+- **Mode:** Off or Suggest.
+- **Too cold / Just right / Too warm** buttons, for when a room feels wrong but you don't want to touch the thermostat. A report counts like a change you made.
+- **Reset learning.**
+
+It learns from changes made at the wall or in the app; changes made by automations aren't lessons. At set-up it reads the history Home Assistant already has, so it doesn't start blank, and from then on it keeps 90 days of its own.
+
+## What it never does
+
+- Change a thermostat, in this version.
+- Touch your heat pump or boiler. If you use [Watt Window](https://github.com/olig89/watt-window) for cheap-hour advice, Heat Habits can read it; acting on it comes later.
+- Send anything anywhere, except your home's approximate location to Open-Meteo for sunshine, which you can turn off.
+
+## What it needs
+
+- A `climate` entity per room that you can set, and an outdoor temperature sensor.
+- Everything else is optional and only sharpens it: more thermometers in the room, humidity, a light sensor by the window, blinds, a floor probe, the heating's on/off or valve state, an occupancy sensor, a weather entity, the heating flow temperature.
+
+Sunshine comes from [Open-Meteo](https://open-meteo.com/) (free, no account), including the past weeks, so the sun's effect is learned from day one. Weather data by Open-Meteo.com, CC BY 4.0. You can turn it off under **Configure**; a light sensor by the window or a weather entity's cloud cover is then used instead.
+
+## Install
+
+1. In HACS, open the menu › **Custom repositories** and add `https://github.com/olig89/heat-habits` as an **Integration**.
+2. Download **Heat Habits** and restart Home Assistant.
+3. **Settings › Devices & services › Add integration › Heat Habits.** Pick your outdoor temperature sensor; the rest is optional.
+4. On the Heat Habits entry, **Add room** and pick an area. Its thermostat and thermometers are filled in; say which way its main windows face, how much glass it has, the kind of heating and the room type.
+
+Each room becomes a device with the entities above.
+
+## Telling it how a room feels
+
+Press **Too cold**, **Just right** or **Too warm** on the room's device, or use the action, which can also cover a past stretch ("too cold for the last three days"):
+
+```yaml
+action: heat_habits.report_comfort
+data:
+  room: bathroom
+  feeling: too_cold
+  start: "2026-11-25 00:00:00"
+  end: "2026-11-28 14:00:00"
+```
+
+`room` is the room's area. A report moves the room's target by at most half a degree, across the hours the room was in use.
+
+## How it works
+
+The design and the comfort model are in [docs/design.md](docs/design.md); the build plan is in [docs/v0.1-plan.md](docs/v0.1-plan.md).
 
 ## Development
 
-- `custom_components/heat_habits/core/` is pure Python and never imports Home
-  Assistant; the rest of `custom_components/heat_habits/` is the Home
-  Assistant layer.
-- Tests: `pip install -r requirements_core.txt` and `pytest tests/core` (no Home
-  Assistant needed); `pip install -r requirements_test.txt` and
-  `pytest tests/integration` for the Home Assistant layer.
-- CI runs on pull requests once they are marked ready (drafts and pushes to
-  `main` run nothing). Docs-only pull requests run no checks at all, so
-  anything that waits for checks before merging must skip them.
+- `custom_components/heat_habits/core/` is pure Python and never imports Home Assistant; the rest of `custom_components/heat_habits/` is the Home Assistant layer.
+- Tests: `pip install -r requirements_core.txt` and `pytest tests/core` (no Home Assistant needed); `pip install -r requirements_test.txt` and `pytest tests/integration` for the Home Assistant layer.
+- `tools/replay.py` runs Heat Habits over a saved history snapshot and writes what it would have suggested, hour by hour; `tools/export.py` saves such a snapshot from a Home Assistant.
+- CI runs on pull requests once they are marked ready (drafts and pushes to `main` run nothing). Docs-only pull requests run no checks at all.
