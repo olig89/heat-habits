@@ -208,6 +208,108 @@
         "bedroom": "Bedroom",
         "bathroom": "Bathroom"
       }
+    },
+    "feeling": {
+      "options": {
+        "too_cold": "Too cold",
+        "just_right": "Just right",
+        "too_warm": "Too warm"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "temperature": {
+        "name": "Temperature"
+      },
+      "feels_like": {
+        "name": "Feels like"
+      },
+      "suggested_setpoint": {
+        "name": "Suggested setpoint"
+      },
+      "time_to_temperature": {
+        "name": "Time to temperature"
+      },
+      "heat_up_rate": {
+        "name": "Heat-up rate"
+      },
+      "heating_effect": {
+        "name": "Heating effect",
+        "state": {
+          "works": "Works",
+          "weak": "Weak",
+          "none": "No effect",
+          "unknown": "Not known yet"
+        }
+      },
+      "agreement": {
+        "name": "Agreement"
+      }
+    },
+    "select": {
+      "mode": {
+        "name": "Mode",
+        "state": {
+          "off": "Off",
+          "suggest": "Suggest"
+        }
+      }
+    },
+    "button": {
+      "too_cold": {
+        "name": "Too cold"
+      },
+      "just_right": {
+        "name": "Just right"
+      },
+      "too_warm": {
+        "name": "Too warm"
+      },
+      "reset_learning": {
+        "name": "Reset learning"
+      }
+    }
+  },
+  "services": {
+    "report_comfort": {
+      "name": "Report how a room feels",
+      "description": "Tell Heat Habits a room is too cold, just right or too warm, now or for a past stretch (for example the last few days). It moves the room's suggestion without touching the thermostat.",
+      "fields": {
+        "room": {
+          "name": "Room",
+          "description": "The room's area."
+        },
+        "feeling": {
+          "name": "Feeling",
+          "description": "How the room felt."
+        },
+        "start": {
+          "name": "From",
+          "description": "Optional. The start of a past stretch. Leave empty for now."
+        },
+        "end": {
+          "name": "Until",
+          "description": "Optional. The end of the stretch; empty means until now."
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "unknown_room": {
+      "message": "{room} is not a Heat Habits room."
+    },
+    "room_off": {
+      "message": "{room} is off. Set its mode to Suggest first."
+    },
+    "end_without_start": {
+      "message": "A stretch needs a start as well as an end."
+    },
+    "in_the_future": {
+      "message": "A stretch can't end in the future."
+    },
+    "start_after_end": {
+      "message": "The stretch must start before it ends."
     }
   }
 }

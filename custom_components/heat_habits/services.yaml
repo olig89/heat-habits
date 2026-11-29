@@ -1,0 +1,25 @@
+report_comfort:
+  fields:
+    room:
+      required: true
+      example: "bathroom"
+      selector:
+        area:
+    feeling:
+      required: true
+      example: "too_cold"
+      selector:
+        select:
+          translation_key: feeling
+          options:
+            - too_cold
+            - just_right
+            - too_warm
+    start:
+      example: "2026-11-26 07:00:00"
+      selector:
+        datetime:
+    end:
+      example: "2026-11-29 10:00:00"
+      selector:
+        datetime:
