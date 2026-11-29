@@ -36,7 +36,10 @@ class FeelingButton(_RoomButton):
         self.feeling = feeling
 
     async def async_press(self) -> None:
-        await self.runtime.async_report(self.room.room_id, self.feeling)
+        # The press's context carries the user (Home Assistant sets it from the service call),
+        # as the report_comfort service and the sidebar page already pass theirs.
+        user_id = self._context.user_id if self._context is not None else None
+        await self.runtime.async_report(self.room.room_id, self.feeling, user_id=user_id)
 
 
 class ResetButton(_RoomButton):
