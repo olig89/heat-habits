@@ -69,4 +69,5 @@ def conditions_at(t: datetime, *, room: RoomConfig, hub: HubConfig, history: Roo
         neighbour_temp=statistics.fmean(nbrs) if nbrs else None,
         occupied=None if occ is None else occ > 0,
         sun_source=sun.source,
+        sun_walls=tuple(round(v, 4) for v in sun.walls),
     )

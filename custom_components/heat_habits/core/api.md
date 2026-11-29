@@ -157,6 +157,14 @@ def weather_cloud_at(t, hub, history) -> float | None
 def sunlight_at(t, room, hub, history) -> Sunlight   # (value 0..1, source, cloud, elevation, azimuth)
 ```
 
+Window walls: `window_walls(room)` is `room.windows` as (bearing, glass), else
+`((room.facade, room.glass),)`. Open-Meteo and the weather proxy give each wall
+its own value (`Sunlight.walls`, `Conditions.sun_walls`); the room's value
+(`sun_on_facade`, used by the blend and the thermal rows) is their sum, capped
+at 1. Feels-like sums the glass loss over the walls (total view capped at 0.5)
+and each wall's sun × its glass (capped), and names the sunny sides
+("sun through the south and west windows"). `compass_name(bearing)` words a bearing.
+
 Precedence per room, first with a value at `t`: `lux` (the room's lux sensor:
 1 000 lux → 0, 50 000 → 1), `open_meteo` (`history.sun`: plane-of-façade
 irradiance / `FULL_SUN_W`), `weather` (the clear-sky proxy × (1 − cloud)),
@@ -422,6 +430,14 @@ format has one writer.
   area id = the subentry's `unique_id`); hub options (`clamp_min`,
   `clamp_max`, `step`) are copied into each `RoomConfig` at runtime. Build
   with `RoomConfig.from_dict({**subentry.data, **options})`.
+- **Window walls (HH-23).** `RoomConfig.windows` is a tuple of
+  `(Compass, GlassAmount)` pairs, one per wall with windows; in JSON (subentry
+  data, `room.json`) a list of `[direction, glass]`, direction one of
+  `n ne e se s sw w nw`, glass `low medium high`, e.g.
+  `"windows": [["s", "high"], ["w", "medium"]]` for a corner room. Empty (the
+  default) falls back to the legacy single wall `facade` + `glass`, so existing
+  subentries keep working unchanged; once a room has `windows`, `facade` and
+  `glass` are ignored (the form can leave them or clear them).
 - Live records: each climate state change becomes a `ClimateRecord`
   (`setpoint` = the `temperature` attribute, `source` =
   `classify_context(user_id=ctx.user_id, parent_id=ctx.parent_id)`).

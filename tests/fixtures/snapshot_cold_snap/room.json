@@ -30,6 +30,7 @@
       "neighbours": [],
       "facade": null,
       "glass": "high",
+      "windows": [],
       "heating_type": "thin_underfloor",
       "room_type": "bathroom",
       "clamp_min": 16.0,
