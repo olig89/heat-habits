@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "start": "2026-11-16T00:00:00+01:00",
+  "end": "2026-11-23T00:00:00+01:00",
+  "hub": {
+    "latitude": 50.0,
+    "longitude": 10.0,
+    "tz": "Europe/Berlin",
+    "outdoor": "sensor.test_outdoor_temperature",
+    "weather": "weather.test_home",
+    "flow_temperature": "sensor.test_flow_temperature",
+    "price_advice": null
+  },
+  "rooms": [
+    {
+      "room_id": "test_room",
+      "name": "Test room",
+      "climate": "climate.test_room",
+      "thermostat_sensor": "air",
+      "temperature_sources": [
+        "sensor.test_room_air_temperature",
+        "sensor.test_room_purifier_temperature"
+      ],
+      "reference_sensor": "sensor.test_room_air_temperature",
+      "humidity": "sensor.test_room_humidity",
+      "lux": null,
+      "covers": [
+        "cover.test_room_blind"
+      ],
+      "floor_probe": null,
+      "heating_state": "binary_sensor.test_room_valve",
+      "occupancy": "binary_sensor.test_room_occupancy",
+      "neighbours": [
+        "hall"
+      ],
+      "facade": 180.0,
+      "glass": "high",
+      "heating_type": "screed_underfloor",
+      "room_type": "living",
+      "clamp_min": 16.0,
+      "clamp_max": 26.0,
+      "step": 0.5
+    }
+  ],
+  "areas": {
+    "hall": [
+      "sensor.test_hall_temperature"
+    ]
+  },
+  "reports": [
+    {
+      "room_id": "test_room",
+      "feeling": "too_cold",
+      "made_at": "2026-11-22T23:00:00+01:00",
+      "start": "2026-11-20T00:00:00+01:00",
+      "end": "2026-11-22T23:00:00+01:00",
+      "user_id": null
+    }
+  ]
+}
