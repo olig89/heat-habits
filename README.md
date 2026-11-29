@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://hacs.xyz/docs/faq/custom_repositories/"><img alt="HACS custom repository" src="https://img.shields.io/badge/HACS-custom-41BDF5"></a>
+  <a href="https://my.home-assistant.io/redirect/marketplace_repository/?owner=olig89&repository=heat-habits&category=integration"><img alt="Home Assistant Marketplace, custom repository" src="https://img.shields.io/badge/HA%20Marketplace-custom-41BDF5"></a>
   <a href="https://github.com/olig89/heat-habits/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/olig89/heat-habits?color=A2477E"></a>
   <img alt="Home Assistant 2026.9 or later" src="https://img.shields.io/badge/Home%20Assistant-2026.9%2B-18BCF2">
   <a href="https://github.com/olig89/heat-habits/actions/workflows/tests.yml"><img alt="Tests" src="https://github.com/olig89/heat-habits/actions/workflows/tests.yml/badge.svg"></a>
@@ -47,7 +47,7 @@ Sunshine comes from [Open-Meteo](https://open-meteo.com/) (free, no account), in
 
 ## Install
 
-1. In HACS, open the menu › **Custom repositories** and add `https://github.com/olig89/heat-habits` as an **Integration**.
+1. [Open Heat Habits in your Home Assistant Marketplace](https://my.home-assistant.io/redirect/marketplace_repository/?owner=olig89&repository=heat-habits&category=integration). Before Home Assistant 2026.11, in HACS open the menu › **Custom repositories** and add `https://github.com/olig89/heat-habits` as an **Integration**.
 2. Download **Heat Habits** and restart Home Assistant.
 3. **Settings › Devices & services › Add integration › Heat Habits.** Pick your outdoor temperature sensor; the rest is optional.
 4. On the Heat Habits entry, **Add room** and pick an area. Its thermostat and thermometers are filled in. Add a row for each wall with windows (the way it faces and how much glass it has; a corner room has two), then say the kind of heating and the room type.
