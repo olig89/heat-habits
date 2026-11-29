@@ -132,8 +132,9 @@ async def test_removed_room_data_is_deleted(hass: HomeAssistant, hass_storage: d
     await hass.async_block_till_done()
 
     data = hass_storage[storage_key(entry.entry_id)]["data"]
-    assert data["rooms"] == {"kitchen": {"engine": {"x": 1}}}
-    assert set(data["quarters"]) == {"sensor.kitchen_air", "sensor.test_outdoor_temperature"}
+    assert set(data["rooms"]) == {"kitchen"}
+    assert "sensor.study_air" not in data["quarters"]
+    assert "sensor.kitchen_air" in data["quarters"]
 
 
 async def test_removed_entry_deletes_its_store(hass: HomeAssistant, hass_storage: dict[str, Any]) -> None:

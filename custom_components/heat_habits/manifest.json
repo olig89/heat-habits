@@ -1,8 +1,13 @@
 {
   "domain": "heat_habits",
   "name": "Heat Habits",
-  "after_dependencies": ["recorder"],
-  "codeowners": ["@olig89"],
+  "after_dependencies": [
+    "logbook",
+    "recorder"
+  ],
+  "codeowners": [
+    "@olig89"
+  ],
   "config_flow": true,
   "documentation": "https://github.com/olig89/heat-habits",
   "integration_type": "hub",

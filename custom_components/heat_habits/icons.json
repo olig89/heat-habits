@@ -1,0 +1,55 @@
+{
+  "entity": {
+    "sensor": {
+      "feels_like": {
+        "default": "mdi:home-thermometer"
+      },
+      "suggested_setpoint": {
+        "default": "mdi:thermostat-auto"
+      },
+      "time_to_temperature": {
+        "default": "mdi:timer-sand"
+      },
+      "heat_up_rate": {
+        "default": "mdi:trending-up"
+      },
+      "heating_effect": {
+        "default": "mdi:radiator",
+        "state": {
+          "none": "mdi:radiator-off",
+          "unknown": "mdi:help-circle-outline"
+        }
+      },
+      "agreement": {
+        "default": "mdi:handshake-outline"
+      }
+    },
+    "select": {
+      "mode": {
+        "default": "mdi:lightbulb-auto-outline",
+        "state": {
+          "off": "mdi:power-off"
+        }
+      }
+    },
+    "button": {
+      "too_cold": {
+        "default": "mdi:snowflake-thermometer"
+      },
+      "just_right": {
+        "default": "mdi:thumb-up-outline"
+      },
+      "too_warm": {
+        "default": "mdi:sun-thermometer"
+      },
+      "reset_learning": {
+        "default": "mdi:restore"
+      }
+    }
+  },
+  "services": {
+    "report_comfort": {
+      "service": "mdi:thermometer-check"
+    }
+  }
+}
