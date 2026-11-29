@@ -39,6 +39,17 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up the hub entry."""
+    from .configs import hub_config, neighbour_areas, room_configs, used_entities
+    from .storage import HabitsStore
+
+    store = HabitsStore(hass, entry.entry_id)
+    await store.async_load()
+    hub, rooms = hub_config(hass, entry), room_configs(entry)
+    # A removed room's data (and history nothing uses any more) goes now.
+    if store.prune({r.room_id for r in rooms}, used_entities(hub, rooms, neighbour_areas(hass, hub, rooms))):
+        await store.async_save()
+    entry.runtime_data = store
+
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
     return True
@@ -52,3 +63,10 @@ async def _async_entry_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload the hub entry."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """The hub was deleted: delete everything it learnt."""
+    from .storage import HabitsStore
+
+    await HabitsStore(hass, entry.entry_id).async_remove()
