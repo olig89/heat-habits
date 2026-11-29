@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "start": "2026-11-16T00:00:00+01:00",
+  "end": "2026-11-24T00:00:00+01:00",
+  "hub": {
+    "latitude": 50.0,
+    "longitude": 10.0,
+    "tz": "Europe/Berlin",
+    "outdoor": "sensor.test_outdoor_temperature",
+    "weather": null,
+    "flow_temperature": null,
+    "price_advice": null
+  },
+  "rooms": [
+    {
+      "room_id": "test_bathroom",
+      "name": "Test bathroom",
+      "climate": "climate.test_bathroom",
+      "thermostat_sensor": "air",
+      "temperature_sources": [
+        "sensor.test_bathroom_temperature"
+      ],
+      "reference_sensor": "sensor.test_bathroom_temperature",
+      "humidity": null,
+      "lux": null,
+      "covers": [],
+      "floor_probe": null,
+      "heating_state": "binary_sensor.test_bathroom_valve",
+      "occupancy": null,
+      "neighbours": [],
+      "facade": null,
+      "glass": "high",
+      "heating_type": "thin_underfloor",
+      "room_type": "bathroom",
+      "clamp_min": 16.0,
+      "clamp_max": 26.0,
+      "step": 0.5
+    }
+  ],
+  "areas": {},
+  "reports": []
+}
