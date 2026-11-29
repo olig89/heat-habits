@@ -460,6 +460,8 @@ class ThermalRow(_Serial):
     sun: float = 0.0                  # sun on façade, cloud-scaled (role 2: heats air and slab)
     t_flow: float | None = None
     t_neighbour: float | None = None  # neighbours' temperature
+    setpoint: float | None = None      # the thermostat's setpoint, time-weighted mean; None unless in heat (HH-30)
+    t_thermostat: float | None = None  # the thermostat's own current_temperature, 15-min mean (HH-30)
 
 
 @_frozen
@@ -480,6 +482,13 @@ class ThermalFit(_Serial):
     coast: float | None = None      # K the room keeps rising after the heating stops
     uses_flow: bool = False
     reason: str = ""                # plain text, e.g. "too little on/off contrast in 9 days"
+    # Thermostat model (HH-30): duty = clip(duty_k · (setpoint + duty_band − T_thermostat), 0, 1).
+    heating_type: HeatingType | None = None  # the type the fit was made for (defaults come from it)
+    duty_k: float | None = None              # 1/K; None = not learnt
+    duty_band: float | None = None           # K above the setpoint where the thermostat stops heating
+    thermostat_offset: float | None = None   # median of t_thermostat − t_room, K
+    duty_r2: float | None = None             # R² of the thermostat model on 15-min duty
+    default: bool = False                    # typical values for the heating type, not learnt
 
 
 @_frozen

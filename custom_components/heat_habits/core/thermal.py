@@ -43,7 +43,7 @@ noise is four times smaller against the signal.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from operator import mul
@@ -106,8 +106,9 @@ def fit_thermal(rows: Sequence[ThermalRow], *, heating_type: HeatingType, now: d
     carry them; samples lacking them are then skipped.
     """
     usable = sorted((r for r in rows if r.start + QUARTER <= now), key=lambda r: r.start)
+    thermostat = _fit_thermostat(usable)  # HH-30: independent of the room model
     if not usable:
-        return ThermalFit(fitted_at=now, reason="no history to learn from yet")
+        return ThermalFit(fitted_at=now, heating_type=heating_type, reason="no history to learn from yet")
     t0 = usable[0].start
     grid: dict[int, ThermalRow] = {}
     for r in usable:
@@ -164,6 +165,7 @@ def fit_thermal(rows: Sequence[ThermalRow], *, heating_type: HeatingType, now: d
     names = ["a", "b", *(["e"] if uses_nbr else []), "c", "d"]
     if len(idx) < 2 * len(names):
         return ThermalFit(fitted_at=now, days_used=round(days, 2), uses_flow=uses_flow,
+                          heating_type=heating_type, **thermostat,
                           reason=_days_text(days, "too little unbroken history"))
 
     base = [n_ for n_ in names if n_ != "a"]
@@ -239,6 +241,8 @@ def fit_thermal(rows: Sequence[ThermalRow], *, heating_type: HeatingType, now: d
         coast=coast,
         uses_flow=uses_flow,
         reason=why,
+        heating_type=heating_type,
+        **thermostat,
     )
 
 
@@ -550,3 +554,303 @@ def _first(rows: Sequence[ThermalRow], name: str) -> float | None:
         if v is not None:
             return v
     return None
+
+
+# --- thermostat model and forward simulation (HH-30) ------------------------------------------
+#
+# The real thermostat as clamped proportional duty with a dead band:
+#
+#     duty = clip(k · (setpoint + band − T_thermostat), 0, 1)
+#
+# band: K above the setpoint where it stops heating; k: how fast its duty rises below that.
+# The planner (HH-32) runs `simulate` for candidate setpoint paths: the room model and this
+# thermostat model together, on 15-min steps, each step integrated exactly.
+
+PLAN_MIN_R2 = 0.5
+PLAN_MIN_DAYS = 7.0
+DEFAULT_DUTY_K = 2.0          # 1/K: full duty half a kelvin below setpoint + band
+DEFAULT_DUTY_BAND = 0.2       # K
+MIN_THERMOSTAT_ROWS = 96      # a day of rows with setpoint, reading and duty
+LOSS_REFERENCE = 15.0         # K between room and outdoors for loss_index
+SIM_SUBSTEPS = 1              # thermostat decisions per step (3, every 5 min, fitted PWM rooms no better)
+
+# The planner's lead times when a room isn't plannable (v0.2 plan, "Fit tiers").
+DEFAULT_LEAD: Mapping[HeatingType, timedelta] = {
+    HeatingType.SCREED_UNDERFLOOR: timedelta(hours=2),
+    HeatingType.THIN_UNDERFLOOR: timedelta(hours=1),
+    HeatingType.RADIATORS: timedelta(minutes=30),
+    HeatingType.AIR: timedelta(minutes=15),
+}
+# Dead time of default_fit, per type.
+DEFAULT_LAG: Mapping[HeatingType, timedelta] = {
+    HeatingType.SCREED_UNDERFLOOR: timedelta(hours=2),
+    HeatingType.THIN_UNDERFLOOR: timedelta(minutes=45),
+    HeatingType.RADIATORS: timedelta(minutes=15),
+    HeatingType.AIR: timedelta(0),
+}
+
+_K_GRID = tuple(0.25 * 100 ** (j / 30) for j in range(31))   # 0.25 .. 25 per K, geometric
+_BAND_GRID = tuple(-1.0 + 0.05 * j for j in range(51))        # -1.0 .. +1.5 K
+
+
+def _clip01(v: float) -> float:
+    return 0.0 if v <= 0.0 else 1.0 if v >= 1.0 else v
+
+
+def _fit_thermostat(rows: Sequence[ThermalRow]) -> dict[str, float | None]:
+    """k and band from rows with setpoint, thermostat reading and duty; the reading's offset.
+
+    Readings are binned by setpoint − reading (0.1 K) and the clipped line is fitted to the
+    bins' mean duty by a grid over k and band, refined twice around the best. On ties the
+    stiffer thermostat wins (a PI thermostat holding its setpoint looks like a large k).
+    """
+    offsets = sorted(r.t_thermostat - r.t_room for r in rows
+                     if r.t_thermostat is not None and r.t_room is not None)
+    out: dict[str, float | None] = {
+        "thermostat_offset": round(offsets[len(offsets) // 2], 3) if len(offsets) >= MIN_THERMOSTAT_ROWS else None,
+        "duty_k": None, "duty_band": None, "duty_r2": None}
+    pts = [(r.setpoint - r.t_thermostat, _clip01(r.duty)) for r in rows
+           if r.setpoint is not None and r.t_thermostat is not None and r.duty is not None]
+    if len(pts) < MIN_THERMOSTAT_ROWS:
+        return out
+    bins: dict[int, list[float]] = {}
+    for x, d in pts:
+        acc = bins.setdefault(round(x * 10), [0.0, 0.0, 0])
+        acc[0] += x
+        acc[1] += d
+        acc[2] += 1
+    data = [(sx / n, sd / n, n) for sx, sd, n in bins.values()]
+
+    def cost(k: float, band: float) -> float:
+        return sum(n * (d - _clip01(k * (x + band))) ** 2 for x, d, n in data)
+
+    best = min((cost(k, band), -k, band) for k in _K_GRID for band in _BAND_GRID)
+    for step_k, step_b in ((100 ** (1 / 30), 0.05), (100 ** (1 / 120), 0.0125)):
+        _, nk, band0 = best
+        k0 = -nk
+        best = min((cost(k0 * step_k ** (j / 2), band0 + step_b * i / 2), -k0 * step_k ** (j / 2),
+                    band0 + step_b * i / 2) for j in range(-2, 3) for i in range(-2, 3))
+    _, nk, band = best
+    k = -nk
+    mean_d = sum(d for _, d in pts) / len(pts)
+    tot = sum((d - mean_d) ** 2 for _, d in pts)
+    res = sum((d - _clip01(k * (x + band))) ** 2 for x, d in pts)
+    out |= {"duty_k": round(k, 3), "duty_band": round(band, 3),
+            "duty_r2": round(1 - res / tot, 3) if tot > 0 else None}
+    return out
+
+
+def thermostat_duty(fit: ThermalFit, setpoint: float, t_thermostat: float) -> float:
+    """The thermostat model: clip(k·(setpoint + band − t_thermostat), 0, 1), with the
+    default k/band when the fit has none."""
+    k = fit.duty_k if fit.duty_k is not None else DEFAULT_DUTY_K
+    band = fit.duty_band if fit.duty_band is not None else DEFAULT_DUTY_BAND
+    return _clip01(k * (setpoint + band - t_thermostat))
+
+
+def plannable(fit: ThermalFit) -> bool:
+    """fit.reliable and fit.r2 >= PLAN_MIN_R2 and fit.days_used >= PLAN_MIN_DAYS (and not default)."""
+    return (not fit.default and fit.reliable and fit.r2 is not None and fit.r2 >= PLAN_MIN_R2
+            and fit.days_used >= PLAN_MIN_DAYS and fit.a is not None and fit.b is not None)
+
+
+def _type_name(heating_type: HeatingType) -> str:
+    return heating_type.value.replace("_", " ")
+
+
+def default_fit(heating_type: HeatingType, *, now: datetime) -> ThermalFit:
+    """Typical values for the heating type (gain, loss, lag; default thermostat model),
+    default=True, reliable=False, heating_effect UNKNOWN, reason says they are typical."""
+    tp = TYPE_PRIORS[heating_type]
+    return ThermalFit(fitted_at=now, heating_type=heating_type, default=True,
+                      a=tp.gain, b=tp.b, c=0.0, d=0.0, e=None, lag=DEFAULT_LAG[heating_type],
+                      duty_k=DEFAULT_DUTY_K, duty_band=DEFAULT_DUTY_BAND, thermostat_offset=0.0,
+                      reason=f"typical values for {_type_name(heating_type)} heating, not learnt")
+
+
+def loss_index(fit: ThermalFit) -> float | None:
+    """K/h the room cools with the heating off at 15 K between room and outdoors (no sun,
+    neighbours at room temperature): 15·b − d. None unless plannable(fit).
+
+    Not b alone: under thermostat control the fit splits a room's loss between b and the
+    offset d, and their sum at typical conditions is what is well determined.
+    """
+    if not plannable(fit):
+        return None
+    return LOSS_REFERENCE * fit.b - (fit.d or 0.0)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SimInputs:
+    """What the room sees over a simulation's horizon, besides the setpoints."""
+
+    t_out: Sequence[float]              # °C per 15-min step from the start (forecast, bias-corrected by
+                                        # the caller); shorter than the path: its last value holds
+    sun: Sequence[float] = ()           # role 2 per step (0..1); missing steps 0
+    t_flow: float | None = None         # held over the horizon; None: the last known in the start rows
+    t_neighbour: float | None = None    # held; None: the last known in the start rows
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Trajectory:
+    """A simulated future, one value per 15-min step."""
+
+    start: datetime                     # the first step's start (= end of the start rows, "now")
+    t_room: tuple[float, ...]           # °C at the end of each step
+    t_thermostat: tuple[float, ...]     # the thermostat's reading, mean over each step
+    duty: tuple[float, ...]             # duty the thermostat commands in each step (reaches the room after the lag)
+    default: bool = False               # type defaults were used (the fit isn't plannable)
+    reason: str = ""
+
+    def time(self, i: int) -> datetime:
+        """End of step i."""
+        return self.start + QUARTER * (i + 1)
+
+
+def _start_temperature(rows: Sequence[ThermalRow]) -> float | None:
+    """The room temperature now: the last row's mean is centred 7.5 min ago, so it is carried
+    half a step on along the last two rows' slope (when they are consecutive and known)."""
+    if not rows:
+        return None
+    last, prev = rows[-1], rows[-2] if len(rows) > 1 else None
+    if last.t_room is None:
+        return _last(rows, "t_room")
+    if prev is not None and prev.t_room is not None and last.start - prev.start == QUARTER:
+        return last.t_room + 0.5 * (last.t_room - prev.t_room)
+    return last.t_room
+
+
+def simulate(fit: ThermalFit, start: Sequence[ThermalRow], setpoint_path: Sequence[float],
+             inputs: SimInputs) -> Trajectory | None:
+    """Forward simulation on 15-min steps, one step per setpoint_path entry (48 = 12 h).
+    `start` = recent rows ending now, at least the lag long: the room starts at the last
+    known t_room (carried half a step on along the last two rows' slope), and for the first `lag` the room gets the duty those rows had (heat
+    already on its way; a missing row's duty is the last known one, else 0). After that the
+    thermostat model drives the heating from the simulated thermostat reading. Neighbours
+    and flow temperature hold their current values (a limit of v0.2). Not plannable(fit) ->
+    default_fit(fit.heating_type or RADIATORS) and Trajectory.default = True. None if the
+    start rows have no room temperature.
+
+    Each step's inputs hold over it, and the thermostat decides from its mean reading over
+    the step; the step is solved exactly (the room model is linear in T with the duty held).
+    With no dead time the duty acts in its own step, so it is solved together with it (in
+    closed form without flow, by bisection with it).
+    """
+    rows = sorted(start, key=lambda r: r.start)
+    t = _start_temperature(rows)
+    if t is None:
+        return None
+    heating_type = fit.heating_type or HeatingType.RADIATORS
+    use_default = not plannable(fit)
+    model = default_fit(heating_type, now=fit.fitted_at) if use_default else fit
+    notes: list[str] = []
+    if use_default:
+        notes.append(f"typical values for {_type_name(heating_type)} heating: "
+                     "this room's own response isn't learnt well enough yet")
+    if fit.duty_k is not None and fit.duty_band is not None:
+        k, band = fit.duty_k, fit.duty_band
+    else:
+        k, band = DEFAULT_DUTY_K, DEFAULT_DUTY_BAND
+        notes.append("typical thermostat response: the thermostat's own isn't learnt yet")
+    offset = fit.thermostat_offset if fit.thermostat_offset is not None else 0.0
+    a, b, c, d = model.a or 0.0, model.b or 0.0, model.c or 0.0, model.d or 0.0
+    e = model.e or 0.0
+    lag = round((model.lag or timedelta(0)) / QUARTER)
+    end = rows[-1].start + QUARTER
+
+    t_out = list(inputs.t_out)
+    if not t_out:
+        last_out = _last(rows, "t_out")
+        if last_out is None:
+            return None
+        t_out = [last_out]
+    sun = inputs.sun
+    t_nbr = inputs.t_neighbour if inputs.t_neighbour is not None else _last(rows, "t_neighbour")
+    if e and t_nbr is None:
+        e = 0.0
+        notes.append("no neighbour temperature: exchange with neighbours left out")
+    t_nbr = t_nbr or 0.0
+    uses_flow = model.uses_flow
+    flow = inputs.t_flow if inputs.t_flow is not None else _last(rows, "t_flow")
+    if uses_flow and flow is None:
+        notes.append("no flow temperature: a typical one assumed")
+    flow_delta = TYPE_PRIORS[heating_type].flow_delta
+
+    # Heat already on its way: the duty of the `lag` rows before now, oldest first.
+    by_start = {r.start: r for r in rows}
+    earlier = [r.duty for r in rows if r.duty is not None and r.start < end - QUARTER * lag]
+    hold = _clip01(earlier[-1]) if earlier else 0.0
+    past: list[float] = []
+    for j in range(lag, 0, -1):
+        r = by_start.get(end - QUARTER * j)
+        if r is not None and r.duty is not None:
+            hold = _clip01(r.duty)
+        past += [hold] * SIM_SUBSTEPS
+    lag_sub = lag * SIM_SUBSTEPS
+
+    dt = STEP_H / SIM_SUBSTEPS
+    rest_b = b + e
+    q0 = g0 = 0.0
+    if rest_b > 1e-12:
+        q0 = math.exp(-rest_b * dt)
+        g0 = (1 - q0) / (rest_b * dt)
+    n_out = len(t_out)
+    n_sun = len(sun)
+    sp_band = band - offset  # duty = clip(k·(sp + band − offset − T_mean))
+    out_t: list[float] = []
+    out_th: list[float] = []
+    out_u: list[float] = []
+    cmds: list[float] = []  # per sub-step
+    beta = ((a / rest_b) * (1 - g0) if rest_b > 1e-12 else a * dt / 2) if not uses_flow else 0.0
+
+    def step(t0: float, u: float, base: float) -> tuple[float, float]:
+        """(T at the step's end, mean T over it) with duty u held."""
+        if uses_flow:
+            fl = flow if flow is not None else t0 + flow_delta
+            A = base + a * u * fl
+            B = rest_b + a * u
+            if B <= 1e-12:
+                return t0 + A * dt, t0 + A * dt / 2
+            q = math.exp(-B * dt)
+            tinf = A / B
+            return tinf + (t0 - tinf) * q, tinf + (t0 - tinf) * (1 - q) / (B * dt)
+        A = base + a * u
+        if rest_b <= 1e-12:
+            return t0 + A * dt, t0 + A * dt / 2
+        tinf = A / rest_b
+        return tinf + (t0 - tinf) * q0, tinf + (t0 - tinf) * g0
+
+    for i, sp in enumerate(setpoint_path):
+        base = b * t_out[i if i < n_out else n_out - 1] + e * t_nbr + (c * sun[i] if i < n_sun else 0.0) + d
+        target = sp + sp_band
+        t_sum = u_sum = 0.0
+        for _ in range(SIM_SUBSTEPS):
+            n_cmd = len(cmds)
+            if lag_sub:
+                u = past[n_cmd] if n_cmd < lag_sub else cmds[n_cmd - lag_sub]
+                t1, tm = step(t, u, base)
+                cmd = _clip01(k * (target - tm))
+            elif not uses_flow:
+                # Duty acts at once: T_mean is affine in u, so solve u = clip(k·(target − T_mean(u))).
+                tm0 = step(t, 0.0, base)[1]
+                cmd = _clip01(k * (target - tm0) / (1 + k * beta))
+                t1, tm = step(t, cmd, base)
+            else:
+                lo, hi = 0.0, 1.0
+                for _ in range(10):
+                    mid = (lo + hi) / 2
+                    if _clip01(k * (target - step(t, mid, base)[1])) > mid:
+                        lo = mid
+                    else:
+                        hi = mid
+                cmd = (lo + hi) / 2
+                t1, tm = step(t, cmd, base)
+            cmds.append(cmd)
+            t_sum += tm
+            u_sum += cmd
+            t = t1
+        out_t.append(t)
+        out_th.append(t_sum / SIM_SUBSTEPS + offset)
+        out_u.append(u_sum / SIM_SUBSTEPS)
+    return Trajectory(start=end, t_room=tuple(out_t), t_thermostat=tuple(out_th), duty=tuple(out_u),
+                      default=use_default, reason="; ".join(notes))
