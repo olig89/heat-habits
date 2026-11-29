@@ -533,6 +533,8 @@ Implemented in HH-33 (`core/auto.py` holds the types and rules; `engine` re-expo
 - Thermostat rounding: a change within max(step/2, 0.25 K) of a write, within 10 min after it,
   is our echo; the plan's value isn't written again while the thermostat shows its rounding.
 - A thermostat whose own step is coarser than 0.5 K is never written (the cap would overshoot).
+- No writes in a weak slot (HH-35): the plan starts no change there and `decide` writes nothing
+  while the plan's current step is weak (reason `weak`).
 - `decide` in mode off/suggest still plans (the day graph), writes nothing.
 - `Decision.to_dict()` is JSON-safe (for diagnostics and the logbook).
 - `engine._rows` now fills `ThermalRow.setpoint` (while heating) and `t_thermostat`, so the

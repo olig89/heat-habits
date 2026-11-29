@@ -39,6 +39,11 @@ jobs:
           test "$(wc -l < "$RUNNER_TEMP/replay/replay.csv")" -eq 169
           grep -q "too_cold, Thu 19 Nov 00:00 to Sun 22 Nov 00:00" "$RUNNER_TEMP/replay/replay.md"
           python tools/replay.py tests/fixtures/snapshot_basic --out "$RUNNER_TEMP/replay-basic"
+      - name: Auto replay smoke run (synthetic fixture, no Home Assistant)
+        run: |
+          python tools/replay.py tests/fixtures/snapshot_basic --auto --out "$RUNNER_TEMP/replay-auto"
+          grep -q "| Writes during a hold | 0 | 0 |" "$RUNNER_TEMP/replay-auto/auto.md"
+          grep -q "| Writes on weak slots | 0 | 0 |" "$RUNNER_TEMP/replay-auto/auto.md"
 
   ha:
     if: github.event.pull_request.draft == false
