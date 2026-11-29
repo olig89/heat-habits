@@ -41,7 +41,7 @@ owns end to end; lane A may refine them, keeping the shape.
 |---|---|
 | Foundation (done) | `core/types.py`, `core/series.py`, `core/snapshot.py`, `core/slots.py`, this file, `tests/fixtures/` |
 | A (HH-03, 04, 06, 07, 08, 09, 18a) | `core/sun.py`, `core/sunlight.py`, `core/open_meteo.py`, `core/blend.py`, `core/conditions.py`, `core/comfort.py`, `core/lessons.py`, `core/preferences.py`, `core/suggest.py`, `core/engine.py`, `tools/replay.py`, the replay step in `.github/workflows/tests.yml` |
-| B (HH-05, 10) | `core/thermal.py`, `tools/export.py` |
+| B (HH-05, 10, 30) | `core/thermal.py`, `tools/export.py` |
 | C (HH-11 to 14) | everything in `custom_components/heat_habits/` outside `core/` (`config_flow.py`, `const.py`, `strings.json`, `translations/`, `manifest.json`, platforms, storage, recorder adapter, diagnostics, services) |
 
 Each lane adds its own tests (`tests/core/test_<module>.py`,
@@ -416,6 +416,91 @@ Rows are built by the engine: `start` on the 15-min grid (`series.align`),
 `sun_on_facade` (role 2), `t_flow`, `t_neighbour` (mean of
 `history.neighbours`). Lane B's tests build rows directly from simulated
 rooms.
+
+### `core/thermal.py`: thermostat model and forward simulation (HH-30), cross-lane (lane A's planner and leak index call it)
+
+The real thermostat is modelled as clamped proportional duty with a dead band:
+
+    duty = clip(k · (setpoint + band − T_thermostat), 0, 1)
+
+`band` (K) is the dead band above the setpoint: the thermostat stops heating
+once its own reading is `band` above the setpoint (an on/off thermostat with
+±0.2 K hysteresis has band ≈ 0.2); `k` (1/K) is how fast its duty rises below
+that (full duty at `1/k` below `setpoint + band`). Both are estimated by
+`fit_thermal` from rows that carry `setpoint` and `t_thermostat`, alongside
+the room model. `T_thermostat = T_room + thermostat_offset` in a simulation.
+
+Additive fields in `types.py` (added in HH-30's implementation PR):
+
+```python
+# ThermalRow: what the engine adds per 15-min row (lane A: engine._rows fills them)
+setpoint: float | None = None       # the thermostat's setpoint (time-weighted mean); None while its mode isn't heat
+t_thermostat: float | None = None   # the thermostat's own current_temperature, 15-min mean
+
+# ThermalFit
+heating_type: HeatingType | None = None   # the type the fit was made for (defaults come from it)
+duty_k: float | None = None               # thermostat model, 1/K; None = not learnt (too few rows)
+duty_band: float | None = None            # thermostat model dead band, K above the setpoint
+thermostat_offset: float | None = None    # median of t_thermostat − t_room, K
+duty_r2: float | None = None              # R² of the thermostat model on 15-min duty
+default: bool = False                     # True for default_fit(): type defaults, not learnt
+```
+
+```python
+PLAN_MIN_R2 = 0.5
+PLAN_MIN_DAYS = 7.0
+DEFAULT_LEAD: Mapping[HeatingType, timedelta]   # screed 2 h, thin underfloor 1 h, radiators 30 min, air 15 min
+DEFAULT_DUTY_K = 2.0; DEFAULT_DUTY_BAND = 0.2   # used when a fit has no thermostat model
+
+def plannable(fit: ThermalFit) -> bool
+    """fit.reliable and fit.r2 >= PLAN_MIN_R2 and fit.days_used >= PLAN_MIN_DAYS (and not default)."""
+
+def default_fit(heating_type: HeatingType, *, now: datetime) -> ThermalFit
+    """Typical values for the heating type (gain, loss, lag; default thermostat model),
+    default=True, reliable=False, heating_effect UNKNOWN, reason says they are typical."""
+
+def thermostat_duty(fit: ThermalFit, setpoint: float, t_thermostat: float) -> float
+    """The thermostat model: clip(k·(setpoint + band − t_thermostat), 0, 1), with the
+    default k/band when the fit has none."""
+
+def loss_index(fit: ThermalFit) -> float | None
+    """K/h the room cools with the heating off at 15 K between room and outdoors (no sun,
+    neighbours at room temperature): 15·b − d. None unless plannable(fit). Comparable
+    between rooms of one heating type (HH-34)."""
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SimInputs:
+    t_out: Sequence[float]              # °C per 15-min step from the start (forecast, bias-corrected by
+                                        # the caller); shorter than the path: its last value holds
+    sun: Sequence[float] = ()           # role 2 per step (0..1); missing steps 0
+    t_flow: float | None = None         # held over the horizon; None: the last known in the start rows
+    t_neighbour: float | None = None    # held; None: the last known in the start rows
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Trajectory:
+    start: datetime                     # the first step's start (= end of the start rows, "now")
+    t_room: tuple[float, ...]           # °C at the end of each step
+    t_thermostat: tuple[float, ...]     # the thermostat's reading, mean over each step
+    duty: tuple[float, ...]             # duty the thermostat commands in each step (reaches the room after the lag)
+    default: bool = False               # type defaults were used (the fit isn't plannable)
+    reason: str = ""                    # e.g. "typical values for screed underfloor heating: not learnt yet"
+    def time(self, i: int) -> datetime  # end of step i
+
+def simulate(fit: ThermalFit, start: Sequence[ThermalRow], setpoint_path: Sequence[float],
+             inputs: SimInputs) -> Trajectory | None
+    """Forward simulation on 15-min steps, one step per setpoint_path entry (48 = 12 h).
+    `start` = recent rows ending now, at least the lag long: the room starts at the last
+    known t_room, and for the first `lag` the room gets the duty those rows had (heat
+    already on its way; a missing row's duty is the last known one, else 0). After that the
+    thermostat model drives the heating from the simulated thermostat reading. Neighbours
+    and flow temperature hold their current values (a limit of v0.2). Not plannable(fit) ->
+    default_fit(fit.heating_type or RADIATORS) and Trajectory.default = True. None if the
+    start rows have no room temperature."""
+```
+
+Cost: each step is integrated exactly (one exponential), no sub-steps.
+Target: 5 000 12-h simulations in under a second (ten rooms × ~500), measured
+by HH-30's tests; the PR states the real figure.
 
 ### `tools/export.py` (HH-10)
 
