@@ -102,7 +102,9 @@ def _floor_slot(t: datetime) -> datetime:
 
 
 def report_targets(report: ComfortReport, *, now: datetime, tz: str | tzinfo, occupied: Series | None,
-                   feels_like_at: Callable[[datetime], float | None]) -> list[tuple[datetime, float, float]]:
+                   feels_like_at: Callable[[datetime], float | None],
+                   preferred_at: Callable[[datetime], float | None] | None = None,
+                   ) -> list[tuple[datetime, float, float]]:
     """(slot time, feels-like target, weight) for each slot a report covers.
 
     The target is the feels-like felt then ± ``REPORT_STEP`` (just right: no
@@ -112,6 +114,11 @@ def report_targets(report: ComfortReport, *, now: datetime, tz: str | tzinfo, oc
     in. Weights: the report weighs like one manual change in each slot of the
     day (slots on several days of the same day type share that weight).
     Nothing before ``report.made_at``: a report takes effect when it is made.
+
+    ``preferred_at(t)`` (the preference in effect then, when the caller has
+    one) bounds the direction: "too cold" never asks for less than was
+    already preferred (the room may still have been warming up), "too warm"
+    never for more.
     """
     if now < report.made_at:
         return []
@@ -142,4 +149,13 @@ def report_targets(report: ComfortReport, *, now: datetime, tz: str | tzinfo, oc
             felt.append((t, f))
     per_slot = Counter(slot_of(t, z) for t, _ in felt)
     step = _STEP[report.feeling]
-    return [(t, round(f + step, 3), 1.0 / per_slot[slot_of(t, z)]) for t, f in felt]
+    out = []
+    for t, f in felt:
+        target = f + step
+        p = preferred_at(t) if preferred_at is not None else None
+        if p is not None and report.feeling is Feeling.TOO_COLD:
+            target = max(target, p)
+        elif p is not None and report.feeling is Feeling.TOO_WARM:
+            target = min(target, p)
+        out.append((t, round(target, 3), 1.0 / per_slot[slot_of(t, z)]))
+    return out
