@@ -56,7 +56,9 @@ def simulator(model: Model | None = None):
         if not rows:
             return None
         lag = int((fit.lag or timedelta(0)) / STEP)
-        t = rows[-1].t_room
+        t = rows[-1].t_room  # like thermal._start_temperature: the last mean, carried half a step on
+        if len(rows) > 1 and rows[-1].start - rows[-2].start == STEP:
+            t += 0.5 * (rows[-1].t_room - rows[-2].t_room)
         past = [r.duty if r.duty is not None else 0.0 for r in start]
         commanded: list[float] = []
         out_t, out_th, out_d = [], [], []

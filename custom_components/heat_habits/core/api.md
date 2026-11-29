@@ -455,14 +455,14 @@ def plan(*, now: datetime, room: RoomConfig, current_setpoint: float, targets: S
     price_now "hold_back": no level above the current setpoint; "boost": none below. `price`
     (v0.3) is accepted and ignored. Not plannable(fit): the heating type's DEFAULT_LEAD (raises
     that much early, lowerings on time), Plan.default = True and a reason says so. `simulate`
-    defaults to thermal.simulate (tests inject one); while thermal has no simulate (before
-    HH-30's implementation) every plan takes the default-lead path. tz words the reasons."""
+    defaults to thermal.simulate (tests inject one). tz words the reasons."""
 ```
 
 A search state is (setpoint, room temperature to 0.2 K, heat on its way to 0.5 duty-steps),
 the cheapest `PER_LEVEL` (2) kept per level and change slot, so each extension simulates one
 block from the carried rows. A small terminal cost keeps a plan from ending below what its
-last target needs. Measured: ten rooms in about 0.4 s with the test stand-in simulator.
+last target needs. Ramps that reach the same setpoint are simulated once. Measured: ten
+rooms (all four heating types) in about 0.45 s with `thermal.simulate` (`test_planner_real.py`).
 
 #### `core/engine.py` Auto (HH-33), cross-lane (lane C's HH-36/37 call it)
 

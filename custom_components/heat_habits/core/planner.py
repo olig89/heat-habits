@@ -190,13 +190,18 @@ def _shifted(inputs: Any, k: int) -> Any:
 _ROW_FIELDS = {f.name for f in dataclasses.fields(ThermalRow)}
 
 
-def _rows(times: Sequence[datetime], traj: Any, setpoints: Sequence[float], inputs: Any) -> list[ThermalRow]:
-    """Simulated steps as ThermalRows, so the next block continues from them."""
+def _rows(times: Sequence[datetime], traj: Any, setpoints: Sequence[float], inputs: Any,
+          t_before: float | None) -> list[ThermalRow]:
+    """Simulated steps as ThermalRows, so the next block continues from them. A row's t_room is
+    the step's mean (as in real rows): halfway between the step's start and end temperatures."""
     t_out = tuple(inputs.t_out)
     sun = tuple(getattr(inputs, "sun", ()) or ())
     out = []
+    prev = t_before if t_before is not None else traj.t_room[0]
     for k, t in enumerate(times):
-        row = {"start": t, "t_room": traj.t_room[k], "duty": traj.duty[k],
+        mean = 0.5 * (prev + traj.t_room[k])
+        prev = traj.t_room[k]
+        row = {"start": t, "t_room": mean, "duty": traj.duty[k],
                "t_out": t_out[min(k, len(t_out) - 1)] if t_out else None,
                "sun": sun[k] if k < len(sun) else 0.0, "t_flow": getattr(inputs, "t_flow", None),
                "t_neighbour": getattr(inputs, "t_neighbour", None),
@@ -226,6 +231,7 @@ class _Path:
     setpoints: list[float] = field(default_factory=list)
     t_room: list[float | None] = field(default_factory=list)
     rows: list[ThermalRow] = field(default_factory=list)
+    t_end: float | None = None        # the room temperature at the end of the path so far
     writes: int = 0
 
 
@@ -333,9 +339,13 @@ def _search(blocks, first, levels, current, target, weak, band, max_changes, fit
         nxt: dict[tuple, tuple[float, _Path]] = {}
         choices = levels if s >= first else []
         for p, st in states:
+            tried: set[float] = set()
             for q in (choices or [p]):
                 path_sp = _ramp(p, q, e - s)
                 reached = path_sp[-1]  # a short block may end a ramp early: the state is where it got to
+                if reached in tried:  # the same ramp as a nearer level: already simulated
+                    continue
+                tried.add(reached)
                 w = _writes(p, reached)
                 if st.writes + w > max_changes:
                     continue
@@ -348,14 +358,14 @@ def _search(blocks, first, levels, current, target, weak, band, max_changes, fit
                         cost += WEAK_COST * (path_sp[k] - current) ** 2
                     else:
                         cost += _step_cost(traj.t_room[k] - target[i], band)
-                rows = (st.rows + _rows(times[s:e], traj, path_sp, _shifted(inputs, s)))[-ROWS_KEPT:]
+                rows = (st.rows + _rows(times[s:e], traj, path_sp, _shifted(inputs, s), st.t_end))[-ROWS_KEPT:]
                 key = _key(reached, traj.t_room[e - s - 1], rows, lag_steps)
                 best = nxt.get(key)
                 if best is not None and best[1].cost <= cost:
                     continue
                 nxt[key] = (reached, _Path(cost=cost, setpoints=st.setpoints + path_sp,
                                            t_room=st.t_room + list(traj.t_room[: e - s]), rows=rows,
-                                           writes=st.writes + w))
+                                           writes=st.writes + w, t_end=traj.t_room[e - s - 1]))
         # Keep the cheapest few per setpoint level, not the cheapest overall: a path that coasts
         # early pays its comfort cost early and would be dropped before its savings show.
         by_level: dict[float, list[tuple[float, _Path]]] = {}
@@ -402,7 +412,10 @@ def _default_path(room, blocks, first, levels, current, need, weak, max_changes,
             path_sp = [level] * (e - s)
         setpoints += path_sp
     t_room: list[float | None] = [None] * n
-    if sim is not None:
+    if sim is not None and fit is None:  # no fit at all: predict with the heating type's typical values
+        make = getattr(_thermal(), "default_fit", None)
+        fit = make(room.heating_type, now=start[-1].start) if make is not None and start else None
+    if sim is not None and fit is not None:
         traj = sim(fit, start, setpoints, inputs)
         if traj is not None and len(traj.t_room) >= n:
             t_room = list(traj.t_room[:n])

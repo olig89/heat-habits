@@ -138,7 +138,8 @@ def test_not_plannable_uses_the_default_lead():
     assert NOW.replace(hour=4) <= p.changes[0][0] <= NOW.replace(hour=5)  # the change slot holding 05:00
     assert at(p, 5, 45).setpoint == 21.5
     assert at(p, 9, 45).setpoint == 21.5 and at(p, 10, 15).setpoint < 21.5
-    assert all(s.t_room is None for s in p.steps)  # no simulator: no prediction
+    # Predictions come from lane B's simulate with the heating type's typical values.
+    assert all(s.t_room is not None for s in p.steps)
 
 
 def test_ten_rooms_plan_in_under_a_second():
