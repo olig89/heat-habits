@@ -14,12 +14,14 @@ const MODE_HELP = {
   off: "Learns nothing and shows nothing. Changes made while it's off are never learnt.",
   suggest: "Learns from your changes and suggests a setpoint. It never changes the thermostat.",
 };
+// "Just right" stays an entity and a service value, but the page doesn't offer it (Oli, HH-26:
+// nobody reports it).
 const FEELINGS = [
   ["too_cold", "Too cold", "mdi:snowflake-thermometer"],
-  ["just_right", "Just right", "mdi:thumb-up-outline"],
   ["too_warm", "Too warm", "mdi:sun-thermometer"],
 ];
-const FEELING_LABEL = Object.fromEntries(FEELINGS.map(([k, v]) => [k, v]));
+const ROOM_TYPE_ICON = { bathroom: "mdi:shower", bedroom: "mdi:bed", living: "mdi:sofa" };
+const FEELING_LABEL = { too_cold: "Too cold", just_right: "Just right", too_warm: "Too warm" };
 const EFFECT_LABEL = { works: "Works", weak: "Weak", none: "No effect", unknown: "Not known yet" };
 const EFFECT_HELP = {
   works: "The room's heating clearly warms it.",
@@ -282,33 +284,52 @@ class HeatHabitsPanel extends HTMLElement {
   }
 
   _feelButtons(room) {
-    return `<div class="feelrow">${FEELINGS.map(([k, label, icon]) => `<button class="btn small feel" data-action="feel" data-feeling="${k}" data-room="${esc(room.id)}" ${this._busy ? "disabled" : ""}><ha-icon icon="${icon}"></ha-icon> ${label}</button>`).join("")}</div>`;
+    return `<div class="feelrow"><span class="feellabel">The room feels:</span>${FEELINGS.map(([k, label, icon]) => `<button class="btn small feel feel-${k}" data-action="feel" data-feeling="${k}" data-room="${esc(room.id)}" ${this._busy ? "disabled" : ""}><ha-icon icon="${icon}"></ha-icon> ${label}</button>`).join("")}</div>`;
+  }
+
+  // The area's own icon (area registry), else one for the room type.
+  _roomIcon(room) {
+    return this._hass.areas?.[room.id]?.icon || ROOM_TYPE_ICON[room.config?.room_type] || "mdi:home-thermometer-outline";
+  }
+
+  // Which way the suggestion would move the thermostat: compared with its setpoint now, both
+  // rounded to the step. Warmer is orange, cooler blue, the same has no arrow.
+  _direction(room, s) {
+    const target = s?.suggestion?.setpoint;
+    const now = Number(this._hass.states[room.config?.climate]?.attributes?.temperature);
+    if (target == null || !Number.isFinite(now)) return { cls: "", arrow: "", label: "" };
+    const step = Number(this._data?.options?.step) || 0.5;
+    const diff = Math.round(target / step) - Math.round(now / step);
+    if (diff === 0) return { cls: "", arrow: "", label: `the thermostat is already at ${num(now)} °C` };
+    const up = diff > 0;
+    const label = `${up ? "warmer" : "cooler"} than now, set ${num(target)} °C (the thermostat is at ${num(now)} °C)`;
+    return {
+      cls: up ? "warmer" : "cooler",
+      label,
+      arrow: `<ha-icon class="arrow" icon="${up ? "mdi:arrow-up" : "mdi:arrow-down"}" role="img" aria-label="${esc(label)}" title="${esc(label)}"></ha-icon>`,
+    };
+  }
+
+  _figures(room, s) {
+    const dir = this._direction(room, s);
+    const g = s.suggestion;
+    return `<div class="pair">
+        <div><div class="label">Feels like</div><div class="big">${num(s.feels_like?.value)}<small> °C</small></div></div>
+        <div class="sugg ${dir.cls}" ${dir.label ? `title="${esc(dir.label)}"` : ""}><div class="label">Suggested setpoint</div>
+          <div class="big">${dir.arrow}${num(g?.setpoint)}<small> °C</small></div></div>
+      </div>`;
   }
 
   _roomCard(room) {
     const s = room.state;
-    const head = `<div class="roomhead"><div class="roomname">${esc(room.name)}</div>${this._modeSelect(room)}</div>`;
-    if (room.mode === "off") {
-      return `<div class="card room off">${head}<div class="meta">Off: learning nothing, showing nothing.</div></div>`;
-    }
-    if (!s) {
-      return `<div class="card room">${head}<div class="meta">Waiting for its first step…</div></div>`;
-    }
-    const g = s.suggestion;
-    return `<div class="card room" data-action="open" data-room="${esc(room.id)}" tabindex="0" role="button" aria-label="Open ${esc(room.name)}">
+    const head = `<div class="roomhead"><ha-icon class="areaicon" icon="${esc(this._roomIcon(room))}"></ha-icon><div class="roomname">${esc(room.name)}</div></div>`;
+    const open = `data-action="open" data-room="${esc(room.id)}" tabindex="0" role="button" aria-label="Open ${esc(room.name)}"`;
+    if (room.mode === "off") return `<div class="card room off" ${open}>${head}<div class="meta">Off</div></div>`;
+    if (!s) return `<div class="card room" ${open}>${head}<div class="meta">Waiting for its first step…</div></div>`;
+    return `<div class="card room" ${open}>
       ${head}
-      <div class="figures">
-        <div><div class="label">Temperature</div><div class="big">${num(s.temperature)}<small> °C</small></div></div>
-        <div><div class="label">Feels like</div><div class="big">${num(s.feels_like?.value)}<small> °C</small></div></div>
-        <div class="sugg"><div class="label">Suggested setpoint</div><div class="big accent">${num(g?.setpoint)}<small> °C</small></div></div>
-      </div>
-      ${g ? `<div class="explanation">${esc(g.explanation)}</div>` : `<div class="meta">${esc((s.notes || []).join("; ") || "No suggestion yet.")}</div>`}
-      <div class="chips">
-        <span class="chip" title="${esc(EFFECT_HELP[s.heating_effect] || "")}"><ha-icon icon="mdi:radiator"></ha-icon> Heating: ${esc(EFFECT_LABEL[s.heating_effect] || s.heating_effect)}</span>
-        ${s.time_to_temperature != null ? `<span class="chip"><ha-icon icon="mdi:timer-sand"></ha-icon> ${s.time_to_temperature === 0 ? "At temperature" : `${s.time_to_temperature} min to temperature`}</span>` : ""}
-        <span class="chip" title="How often the suggestion matched what was then set by hand, last 14 days"><ha-icon icon="mdi:handshake-outline"></ha-icon> Agreement: ${s.agreement == null ? `needs 10 changes (${s.agreement_n})` : `${num(s.agreement, 0)} % of ${s.agreement_n}`}</span>
-      </div>
-      ${this._feelButtons(room)}
+      ${this._figures(room, s)}
+      ${room.mode === "suggest" ? this._feelButtons(room) : ""}
     </div>`;
   }
 
@@ -317,21 +338,17 @@ class HeatHabitsPanel extends HTMLElement {
     const g = s?.suggestion;
     const f = s?.feels_like;
     const det = this._detail[room.id];
-    const back = `<div class="detailhead"><button class="btn small" data-action="back"><ha-icon icon="mdi:arrow-left"></ha-icon> Rooms</button></div>`;
-    const head = `<div class="roomhead"><div class="roomname big">${esc(room.name)}</div>${this._modeSelect(room)}</div>`;
+    const back = `<div class="detailhead"><button class="btn small" data-action="back" aria-label="Back to all rooms"><ha-icon icon="mdi:arrow-left"></ha-icon> All rooms</button></div>`;
+    const head = `<div class="roomhead"><ha-icon class="areaicon" icon="${esc(this._roomIcon(room))}"></ha-icon><div class="roomname big">${esc(room.name)}</div><span class="grow"></span>${this._modeSelect(room)}</div>`;
     if (!s) return `${back}<div class="card">${head}<div class="meta">${room.mode === "off" ? "Off: learning nothing, showing nothing." : "Waiting for its first step…"}</div></div>`;
     const lessons = det?.data?.lessons || [];
     const reports = det?.data?.reports || [];
     const fit = det?.data?.fit;
     return `${back}
       <div class="card">${head}
-        <div class="figures">
-          <div><div class="label">Temperature</div><div class="big">${num(s.temperature)}<small> °C</small></div></div>
-          <div><div class="label">Feels like</div><div class="big">${num(f?.value)}<small> °C</small></div></div>
-          <div class="sugg"><div class="label">Suggested setpoint</div><div class="big accent">${num(g?.setpoint)}<small> °C</small></div></div>
-        </div>
-        ${this._feelButtons(room)}
-        <div class="meta">Updated ${esc(when(s.time))}.</div>
+        ${this._figures(room, s)}
+        <div class="meta">Air ${num(s.temperature)} °C${this._direction(room, s).label ? ` · ${esc(this._direction(room, s).label)}` : ""} · updated ${esc(when(s.time))}</div>
+        ${room.mode === "suggest" ? this._feelButtons(room) : ""}
       </div>
       <div class="twocol">
         <div class="card">
@@ -740,19 +757,25 @@ const STYLES = `
   .card { background: var(--card-background-color); border-radius: var(--ha-card-border-radius, 12px); box-shadow: var(--ha-card-box-shadow, none); border:1px solid var(--divider-color); padding:16px; margin-bottom:12px; }
   .card.warn { border-color: var(--error-color, #db4437); }
   .card.notice { border-color: var(--primary-color); display:flex; align-items:center; justify-content:space-between; gap:12px; }
-  .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap:12px; }
+  .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap:12px; }
   .grid .card { margin:0; }
   .twocol { display:grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap:0 12px; }
   .twocol > * { min-width:0; }
   .room[data-action="open"] { cursor:pointer; }
   .room[data-action="open"]:hover, .room[data-action="open"]:focus-visible { border-color: var(--primary-color); outline:none; }
   .room.off { opacity:.75; }
-  .roomhead { display:flex; justify-content:space-between; align-items:flex-start; gap:8px; margin-bottom:8px; }
+  .roomhead { display:flex; align-items:center; gap:10px; margin-bottom:10px; }
+  .roomhead .grow { flex:1; }
+  .areaicon { --mdc-icon-size:24px; color: var(--secondary-text-color); flex:none; }
+  .pair { display:grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap:8px; }
+  .sugg.warmer .big, .sugg.warmer .arrow { color: var(--state-climate-heat-color, #ff8100); }
+  .sugg.cooler .big, .sugg.cooler .arrow { color: var(--state-climate-cool-color, #2b9af9); }
+  .arrow { --mdc-icon-size:26px; vertical-align:-3px; margin-right:2px; }
+  .feellabel { font-size:13px; color: var(--secondary-text-color); margin-right:2px; }
   .roomname { font-size:18px; font-weight:500; }
   .roomname.big { font-size:22px; }
-  .figures { display:grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap:8px; margin:4px 0 8px; }
   .label { font-size:12px; color: var(--secondary-text-color); }
-  .big { font-size:26px; font-weight:400; font-variant-numeric: tabular-nums; }
+  .big { font-size:28px; font-weight:400; font-variant-numeric: tabular-nums; white-space:nowrap; }
   .big small { font-size:14px; color: var(--secondary-text-color); }
   .big.accent { color: var(--primary-color); }
   .explanation { font-size:14px; line-height:1.45; margin:6px 0; }
@@ -764,7 +787,9 @@ const STYLES = `
   .chip ha-icon { --mdc-icon-size:16px; color: var(--secondary-text-color); }
   .chip.sel { font-size:13px; }
   .chip .x { font:inherit; background:none; border:none; cursor:pointer; color: var(--secondary-text-color); padding:0 2px; }
-  .feelrow { display:flex; flex-wrap:wrap; gap:6px; margin-top:12px; }
+  .feelrow { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:14px; }
+  .btn.feel-too_cold { border-color: var(--state-climate-cool-color, #2b9af9); color: var(--state-climate-cool-color, #2b9af9); }
+  .btn.feel-too_warm { border-color: var(--state-climate-heat-color, #ff8100); color: var(--state-climate-heat-color, #ff8100); }
   .pill { font:inherit; font-size:12px; border-radius:12px; padding:3px 8px; border:1px solid var(--divider-color); background: var(--secondary-background-color); color: var(--primary-text-color); }
   .pill.mode-suggest { background: color-mix(in srgb, var(--success-color, #43a047) 20%, var(--card-background-color)); border-color: var(--success-color, #43a047); }
   .pill.mode-off { opacity:.7; }
@@ -808,7 +833,6 @@ const STYLES = `
   .btn ha-icon { --mdc-icon-size:18px; }
   @media (max-width: 600px) {
     .content { padding:8px; }
-    .figures { grid-template-columns: repeat(3, minmax(0,1fr)); }
     .big { font-size:22px; }
   }
 `;

@@ -58,7 +58,7 @@ Each room becomes a device, "*Area* Heat Habits", with the entities above, so th
 
 Heat Habits adds a page to the sidebar.
 
-- **Rooms** (everyone): a card per room with its temperature, what it feels like, the suggested setpoint and why, time to temperature, whether its heating works, how often the suggestion matched what you set, and its mode. **Too cold**, **Just right** and **Too warm** are on each card. Open a room for the parts of its feels-like, every reason behind the suggestion, its thermometers with their biases and weights, its heating, and the last lessons and reports.
+- **Rooms** (everyone): a short card per room with the area's icon, what it feels like and the suggested setpoint. An orange arrow up means the suggestion is warmer than the thermostat is set now, a blue arrow down cooler. Under it, "The room feels: **Too cold** / **Too warm**". Tap a room for the rest: why that setpoint, the parts of its feels-like, its thermometers with their biases and weights, its heating (time to temperature, heat-up rate, whether it works), how often the suggestion matched what you set, its mode, and the last lessons and reports.
 - **Settings** (administrators only): the house's sensors (outdoor, weather, flow temperature, price advice), sunshine from Open-Meteo on or off, the lowest and highest setpoint and the step; and adding, changing or removing rooms with every room setting. These are the same settings as on the Heat Habits entry under **Settings › Devices & services**: change them in either place.
 
 ## Telling it how a room feels
