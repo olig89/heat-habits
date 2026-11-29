@@ -448,15 +448,21 @@ def plan(*, now: datetime, room: RoomConfig, current_setpoint: float, targets: S
          fit: ThermalFit | None, start: Sequence[ThermalRow], inputs: SimInputs,
          earliest_change: datetime | None = None, max_changes: int = 8,
          price_now: str | None = None, price: Any = None, band: float = BAND,
-         simulate: Callable[..., Trajectory | None] | None = None) -> Plan
+         simulate: Callable[..., Trajectory | None] | None = None, tz: str | tzinfo = "UTC") -> Plan
     """Dynamic programming over (change slot, setpoint level): cost = comfort error (below the band
     × BELOW_COST) + a penalty per change; weak slots cost only a deviation from the current
     setpoint. No change before earliest_change (a hold, the 15-min spacing); at most max_changes.
     price_now "hold_back": no level above the current setpoint; "boost": none below. `price`
     (v0.3) is accepted and ignored. Not plannable(fit): the heating type's DEFAULT_LEAD (raises
     that much early, lowerings on time), Plan.default = True and a reason says so. `simulate`
-    defaults to thermal.simulate (tests inject one)."""
+    defaults to thermal.simulate (tests inject one); while thermal has no simulate (before
+    HH-30's implementation) every plan takes the default-lead path. tz words the reasons."""
 ```
+
+A search state is (setpoint, room temperature to 0.2 K, heat on its way to 0.5 duty-steps),
+the cheapest `PER_LEVEL` (2) kept per level and change slot, so each extension simulates one
+block from the carried rows. A small terminal cost keeps a plan from ending below what its
+last target needs. Measured: ten rooms in about 0.4 s with the test stand-in simulator.
 
 #### `core/engine.py` Auto (HH-33), cross-lane (lane C's HH-36/37 call it)
 
