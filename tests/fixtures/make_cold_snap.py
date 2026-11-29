@@ -6,12 +6,12 @@ Deterministic; a test checks the committed copy matches, so edit this
 script, never the CSVs. Made-up entities only.
 
 What it holds (local time, Europe/Berlin; Mon 16 Nov 2026 to Tue 24 Nov):
-- A bathroom with thin underfloor heating and lots of glass; one wall
-  sensor plus the thermostat, both reading a flat 22.0 °C; setpoint 22.0
+- A bathroom with thin underfloor heating and lots of glass (a north window
+  wall); one wall sensor plus the thermostat, both reading a flat 22.0 °C; setpoint 22.0
   throughout (no manual changes). The valve pulses 3 minutes in every 10, all
   week, so the floor term stays put and only the glass changes.
 - Outdoors 3 °C (± 0.5 daily) until Thursday, falling 5 K over Thursday,
-  then -2 °C. No façade or weather entity: no sun.
+  then -2 °C. No weather entity or Open-Meteo data: no sun.
 - No reports in the snapshot; the test and CI add one on the command line.
 """
 
@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT))
 
 from custom_components.heat_habits.core.snapshot import write_snapshot  # noqa: E402
 from custom_components.heat_habits.core.types import (  # noqa: E402
+    Compass,
     GlassAmount,
     HeatingType,
     HubConfig,
@@ -48,7 +49,8 @@ ROOM = RoomConfig(
     temperature_sources=("sensor.test_bathroom_temperature",),
     reference_sensor="sensor.test_bathroom_temperature",
     heating_state="binary_sensor.test_bathroom_valve",
-    glass=GlassAmount.HIGH, heating_type=HeatingType.THIN_UNDERFLOOR, room_type=RoomType.BATHROOM,
+    windows=((Compass.N, GlassAmount.HIGH),),  # no sun source here, so the glass only loses heat
+    heating_type=HeatingType.THIN_UNDERFLOOR, room_type=RoomType.BATHROOM,
 )
 AIR = 22.0
 SETPOINT = 22.0

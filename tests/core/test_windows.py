@@ -43,7 +43,9 @@ def test_compass_and_walls():
     assert compass_name(225) == "south-west" and compass_name(359) == "north" and compass_name(200) == "south"
     assert window_walls(corner()) == ((180.0, GlassAmount.HIGH), (270.0, GlassAmount.MEDIUM))
     assert window_walls(room(facade=180.0, glass=GlassAmount.LOW)) == ((180.0, GlassAmount.LOW),)
-    assert window_walls(room(facade=None)) == ((None, GlassAmount.MEDIUM),)
+    # HH-24: no windows and no legacy façade = no windows to speak of.
+    assert window_walls(room(facade=None)) == ()
+    assert window_walls(room(facade=None, glass=GlassAmount.HIGH, windows=())) == ()
 
 
 def test_windows_load_from_room_json():

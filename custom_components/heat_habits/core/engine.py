@@ -36,6 +36,7 @@ from .series import (
     QUARTER,
     align,
     climate_series,
+    duty,
     heating_series,
     resample,
     setpoint_changes,
@@ -70,6 +71,7 @@ SUGGESTION_KEEP = timedelta(days=15)
 THERMAL_WINDOW = timedelta(days=90)
 DEFAULT_LOOKBACK = 14            # days searched back for each slot's setpoint (frozen default)
 EXPECTED_WINDOW = timedelta(hours=4)
+IDLE_DUTY = 0.05                 # heating duty over the last hour at or below this counts as idle
 SUN_SENSOR_NOTE = 0.5            # K at full sun: the only sensor is "often in sun"
 _EFFECTIVE = (HeatingEffect.WORKS, HeatingEffect.WEAK)
 
@@ -113,7 +115,7 @@ def _report_key(r: ComfortReport) -> str:
 class RoomEngine:
     """One room's learning state. Only this class holds state; the models are pure."""
 
-    STORAGE_VERSION = 1
+    STORAGE_VERSION = 2  # 2 (HH-24): frozen defaults made before the fix are dropped and remade
 
     def __init__(self, room: RoomConfig, hub: HubConfig) -> None:
         self._room = room
@@ -259,23 +261,30 @@ class RoomEngine:
             self._dirty = True
 
     def _make_default(self, view: _View, now: datetime) -> dict[Slot, float]:
-        """Frozen default: per slot, what the setpoint in effect then felt like, at the conditions
-        when it was last set (sun on people left out: it comes and goes).
+        """Frozen default: per slot, **the setpoint as felt** when it was set: ``setpoint +
+        correction - thermostat_sensor_bias`` at the conditions then (sun on people left out: it
+        comes and goes). Never the room's own temperature: a room running above its setpoint
+        (heat from neighbours, sun) must not pull the suggestion up to where it already is.
 
-        A setpoint set before the history starts is evaluated a day in, once the 24 h duty
-        behind the floor term is known.
+        A setpoint set before the data starts is valued a day into the data (not into the
+        history, which can start long before the data), once the 24 h duty behind the floor
+        term is known. Where the room temperature is unknown then, the setpoint stands in for it.
         """
         z = zone(self._hub.tz)
         h = view.history
-        earliest = min(h.start + DAY, now)
-        cache: dict[tuple[datetime, float], float | None] = {}
+        firsts = [next((t for t, v in s.points if v is not None), None) for s in view.src.values()]
+        data_start = min((t for t in firsts if t is not None), default=h.start)
+        earliest = min(max(h.start, data_start) + DAY, now)
+        cache: dict[tuple[datetime, float], float] = {}
 
-        def value(t_set: datetime, sp: float) -> float | None:
+        def value(t_set: datetime, sp: float) -> float:
             t = min(max(t_set, earliest), now)
             if (t, sp) not in cache:
                 b, c, _ = self._moment(view, t)
-                f = feels_like(replace(c, sun_on_facade=0.0), self._room)
-                cache[(t, sp)] = None if f is None else sp + f.correction - b.thermostat_sensor_bias
+                c = replace(c, t_room=sp if c.t_room is None else c.t_room, sun_on_facade=0.0,
+                            sun_walls=tuple(0.0 for _ in c.sun_walls))
+                f = feels_like(c, self._room)
+                cache[(t, sp)] = sp + (f.correction if f else 0.0) - b.thermostat_sensor_bias
             return cache[(t, sp)]
 
         def set_at(t: datetime, sp: float) -> datetime:
@@ -301,15 +310,13 @@ class RoomEngine:
                     sp = value_at(view.setpoint, t)
                     if sp is None:
                         continue
-                    v = value(set_at(t, sp), sp)
-                    if v is not None:
-                        out[Slot(day_type=d, index=i)] = round(v, 3)
+                    out[Slot(day_type=d, index=i)] = round(value(set_at(t, sp), sp), 3)
                     break
-        if not out:  # no setpoint known: what the room feels like now, without the sun
-            b, c, _ = self._moment(view, now)
-            f = feels_like(replace(c, sun_on_facade=0.0), self._room)
-            if f is not None:
-                return frozen_default(f.value)
+        if not out:  # no setpoint in the lookback: the last one known, as felt when it was set
+            last = next((r.setpoint for r in reversed(h.climate) if r.time < now and r.setpoint is not None),
+                        None)
+            if last is not None:
+                return frozen_default(round(value(set_at(now, last), last), 3))
         return frozen_default(out)
 
     def _refit_preferences(self, now: datetime) -> None:
@@ -354,9 +361,15 @@ class RoomEngine:
 
         slot = slot_of(now, self._hub.tz)
         pref, conf, count = preferred(self._prefs, slot)
+        # A room above its setpoint with the heating idle (warmed by neighbours, sun, appliances).
+        sp_now = value_at(view.setpoint, now)
+        idle = duty(view.heating, now - timedelta(hours=1), now)
+        warm_idle = (sp_now is not None and b.t_room is not None and b.t_room > sp_now
+                     and (idle is None or idle <= IDLE_DUTY))
         args = dict(now=now, room=self._room, slot=slot, preferred_feels_like=pref, confidence=conf,
                     lesson_count=count, feels_like=f, blend=b, heating_effect=effect, lessons=self._lessons,
-                    conditions=c, reports=self._reports_for(slot), tz=self._hub.tz)
+                    conditions=c, reports=self._reports_for(slot), tz=self._hub.tz,
+                    current_setpoint=sp_now, warm_idle=warm_idle)
         s = suggest(**args)
 
         rate = ttt = None
@@ -500,4 +513,9 @@ def _migrate(data: dict[str, Any]) -> dict[str, Any]:
     version = data.get("version", 1)
     if version > RoomEngine.STORAGE_VERSION:
         raise ValueError(f"engine state version {version} is newer than {RoomEngine.STORAGE_VERSION}")
+    if version < 2:
+        # HH-24: a version-1 frozen default could anchor on the room's own temperature instead of
+        # the setpoint. Drop it and the preferences fitted on it; the next step remakes both.
+        data |= {"default": None, "preferences": None}
+    data["version"] = RoomEngine.STORAGE_VERSION
     return data

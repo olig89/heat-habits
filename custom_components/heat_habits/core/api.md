@@ -158,7 +158,7 @@ def sunlight_at(t, room, hub, history) -> Sunlight   # (value 0..1, source, clou
 ```
 
 Window walls: `window_walls(room)` is `room.windows` as (bearing, glass), else
-`((room.facade, room.glass),)`. Open-Meteo and the weather proxy give each wall
+`((room.facade, room.glass),)` when a legacy `facade` is set, else none. Open-Meteo and the weather proxy give each wall
 its own value (`Sunlight.walls`, `Conditions.sun_walls`); the room's value
 (`sun_on_facade`, used by the blend and the thermal rows) is their sum, capped
 at 1. Feels-like sums the glass loss over the walls (total view capped at 0.5)
@@ -434,10 +434,11 @@ format has one writer.
   `(Compass, GlassAmount)` pairs, one per wall with windows; in JSON (subentry
   data, `room.json`) a list of `[direction, glass]`, direction one of
   `n ne e se s sw w nw`, glass `low medium high`, e.g.
-  `"windows": [["s", "high"], ["w", "medium"]]` for a corner room. Empty (the
-  default) falls back to the legacy single wall `facade` + `glass`, so existing
-  subentries keep working unchanged; once a room has `windows`, `facade` and
-  `glass` are ignored (the form can leave them or clear them).
+  `"windows": [["s", "high"], ["w", "medium"]]` for a corner room. An empty
+  list means **no windows** (no glass loss, no sun through glass), unless the
+  room still has a legacy `facade` (configured before HH-23), which then counts
+  as one wall `(facade, glass)` (HH-24). Once a room has `windows`, `facade`
+  and `glass` are ignored.
 - Live records: each climate state change becomes a `ClimateRecord`
   (`setpoint` = the `temperature` attribute, `source` =
   `classify_context(user_id=ctx.user_id, parent_id=ctx.parent_id)`).

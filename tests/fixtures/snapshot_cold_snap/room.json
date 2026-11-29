@@ -29,8 +29,13 @@
       "occupancy": null,
       "neighbours": [],
       "facade": null,
-      "glass": "high",
-      "windows": [],
+      "glass": "medium",
+      "windows": [
+        [
+          "n",
+          "high"
+        ]
+      ],
       "heating_type": "thin_underfloor",
       "room_type": "bathroom",
       "clamp_min": 16.0,
