@@ -160,3 +160,58 @@ def test_plan_round_trips_and_answers_questions():
     t, v = p.changes[0]
     assert p.setpoint_at(t) == v and p.next_change(t - timedelta(minutes=1)) == (t, v)
     assert p.setpoint_at(NOW + 13 * timedelta(hours=1)) is None
+
+
+def corrected(profile_corr, *, now=NOW):
+    """Flat feels-like 21.0; the correction moves: profile_corr(local hour) -> {part code: delta}."""
+    from custom_components.heat_habits.core.types import Reason
+    out = []
+    for k in range(PLAN_STEPS):
+        t = now + k * PLAN_STEP
+        lt = t.astimezone(TZ)
+        parts = profile_corr(lt.hour + lt.minute / 60)
+        out.append(PlanTarget(time=t, feels_like=21.0, confidence=0.8, lessons=3, correction=sum(parts.values()),
+                              parts=tuple(Reason(code=c, text=c, delta=d) for c, d in parts.items())))
+    return out
+
+
+def test_a_change_driven_by_the_correction_names_the_part_that_moved():
+    # HH-41: the afternoon sun adds 0.6 K from 14:00 (the target itself stays at 21.0).
+    noon = datetime(2026, 12, 1, 9, 0, tzinfo=TZ)
+    sunny = corrected(lambda h: {"glass": -0.2, "sun": 0.6 if 14 <= h < 17 else 0.0}, now=noon)
+    p = plan(now=noon, room=room(HeatingType.RADIATORS), current_setpoint=21.2, targets=sunny, fit=None,
+             start=[], inputs=SimInputs(t_out=(T_OUT,)), simulate=None, tz="Europe/Berlin")
+    lower = next(r for r in p.reasons if r.code == "plan_change" and (r.delta or 0) < 0)
+    assert lower.text.startswith("lowers to ") and lower.text.endswith(": the afternoon sun makes it feel 0.6 K warmer")
+    assert "to feel like" not in lower.text
+    # The windows get 0.4 K colder from 02:00: a raise that says so.
+    cold = corrected(lambda h: {"glass": -0.6 if 2 <= h < 7 else -0.2})
+    p = plan(now=NOW, room=room(HeatingType.RADIATORS), current_setpoint=21.2, targets=cold, fit=None,
+             start=[], inputs=SimInputs(t_out=(T_OUT,)), simulate=None, tz="Europe/Berlin")
+    up = next(r for r in p.reasons if r.code == "plan_change" and (r.delta or 0) > 0)
+    assert up.text.endswith(": the windows feel 0.4 K colder overnight")
+
+
+def test_warm_on_time_wording_is_kept_for_a_target_change():
+    p = run(morning)
+    assert p.reasons[0].text.startswith("starts warming at") and "so the room feels 21.5 by 07:00" in p.reasons[0].text
+
+
+def test_a_change_at_the_first_step_is_explained_by_what_moved_since_the_setpoint_was_set():
+    from custom_components.heat_habits.core.types import Reason
+    afternoon = datetime(2026, 12, 1, 15, 0, tzinfo=TZ)
+    sunny = corrected(lambda h: {"sun": 0.6 if 15 <= h < 17 else 0.0}, now=afternoon)
+    morning_set = PlanTarget(time=afternoon - timedelta(hours=6), feels_like=21.0, confidence=0.8, lessons=3,
+                             correction=0.0, parts=(Reason(code="sun", text="sun", delta=0.0),))
+    p = plan(now=afternoon, room=room(HeatingType.RADIATORS), current_setpoint=21.0, targets=sunny, fit=None,
+             start=[], inputs=SimInputs(t_out=(T_OUT,)), simulate=None, tz="Europe/Berlin", since=morning_set)
+    first = next(r for r in p.reasons if r.code == "plan_change")
+    assert first.text == "lowers to 20.5 at 15:00: the afternoon sun makes it feel 0.6 K warmer"
+    # The target itself changed before now: say from what to what.
+    lower = PlanTarget(time=afternoon - timedelta(hours=2), feels_like=21.6, confidence=0.8, lessons=3,
+                       correction=0.0)
+    flat = corrected(lambda h: {}, now=afternoon)
+    p = plan(now=afternoon, room=room(HeatingType.RADIATORS), current_setpoint=21.6, targets=flat, fit=None,
+             start=[], inputs=SimInputs(t_out=(T_OUT,)), simulate=None, tz="Europe/Berlin", since=lower)
+    assert next(r for r in p.reasons if r.code == "plan_change").text.endswith(
+        "to feel like 21.0 instead of 21.6")

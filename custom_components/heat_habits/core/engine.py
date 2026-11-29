@@ -521,7 +521,8 @@ class RoomEngine:
             fl = feels_like(ck, self._room)
             pref, conf, count = preferred(self._prefs, slot_of(t, self._hub.tz))
             targets.append(PlanTarget(time=t, feels_like=pref, confidence=conf, lessons=count,
-                                      correction=fl.correction if fl else 0.0, bias=bias))
+                                      correction=fl.correction if fl else 0.0, bias=bias,
+                                      parts=fl.parts if fl else ()))
             sun.append(light.value)  # role 2: sun heating the room
         t_out = tuple(v for _, v in outdoor) if all(v is not None for _, v in outdoor) else ()
         st = self._auto
@@ -531,9 +532,20 @@ class RoomEngine:
         if st.last_write is not None and st.last_write.time + WRITE_SPACING > earliest:
             earliest = st.last_write.time + WRITE_SPACING
         left = max(0, _MAX_WRITES - writes_today(st.write_log, now, self._hub.tz))
+        # What the target and correction were when the current setpoint was set (a person, an
+        # automation or our last write): the reasons explain a change by what moved since.
+        since = None
+        last = next((ch for ch in reversed(view.changes) if ch.time <= now), None)
+        if last is not None and last.time >= h.start:
+            _, c_set, f_set = self._moment(view, last.time)
+            p_set = preferred(self._prefs, slot_of(last.time, self._hub.tz))
+            if f_set is not None:
+                since = PlanTarget(time=last.time, feels_like=p_set[0], confidence=p_set[1], lessons=p_set[2],
+                                   correction=f_set.correction, parts=f_set.parts)
         return make_plan(now=t0, room=replace(self._room, clamp_min=lo, clamp_max=hi), current_setpoint=live,
                          targets=targets, fit=self._fit, start=start, inputs=SimInputs(t_out=t_out, sun=tuple(sun)),
-                         earliest_change=earliest, max_changes=left, price_now=price_now, tz=self._hub.tz)
+                         earliest_change=earliest, max_changes=left, price_now=price_now, tz=self._hub.tz,
+                         since=since)
 
     def nightly_refit(self, now: datetime, history: RoomHistory) -> None:
         """Refit sensor biases, the thermal model and preferences from history before ``now``.

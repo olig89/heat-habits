@@ -77,6 +77,7 @@ class PlanTarget:
     lessons: int
     correction: float
     bias: float = 0.0
+    parts: tuple[Reason, ...] = ()   # the correction's parts then (comfort.feels_like), for the reasons (HH-41)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -239,8 +240,11 @@ def plan(*, now: datetime, room: RoomConfig, current_setpoint: float, targets: S
          fit: ThermalFit | None, start: Sequence[ThermalRow], inputs: Any,
          earliest_change: datetime | None = None, max_changes: int = 8,
          price_now: str | None = None, price: Any = None, band: float = BAND,
-         simulate: Callable[..., Any] | None = None, tz: str | tzinfo = "UTC") -> Plan:
-    """The setpoints for the next len(targets) steps (see the module docstring)."""
+         simulate: Callable[..., Any] | None = None, tz: str | tzinfo = "UTC",
+         since: PlanTarget | None = None) -> Plan:
+    """The setpoints for the next len(targets) steps (see the module docstring). ``since`` is the
+    target and correction when the current setpoint was set: a change is explained by what moved
+    since then (default: the plan's first step)."""
     del price  # v0.3
     z = zone(tz)
     n = len(targets)
@@ -301,7 +305,7 @@ def plan(*, now: datetime, room: RoomConfig, current_setpoint: float, targets: S
         steps.append(PlanStep(time=times[i], setpoint=setpoints[i], target=round(target[i], 3),
                               t_room=None if path.t_room[i] is None else round(path.t_room[i], 3),
                               weak=weak[i], phase=phase))
-    reasons = _change_reasons(changes, times, targets, target, room, z, current_setpoint) + reasons
+    reasons = _change_reasons(changes, times, targets, target, room, z, current_setpoint, since) + reasons
     if any(weak):
         reasons.append(Reason(code="plan_weak", text="keeps the setpoint where little is learnt yet"))
     if advice == HOLD_BACK:
@@ -422,20 +426,77 @@ def _default_path(room, blocks, first, levels, current, need, weak, max_changes,
     return _Path(cost=0.0, setpoints=setpoints, t_room=t_room, writes=writes)
 
 
-def _change_reasons(changes, times, targets, target, room, z, current) -> list[Reason]:
+_PART_GROUP = {"room_type": "floor"}   # the bathroom's extra floor share reads as the floor
+PART_MIN = 0.1                          # K: a part that moved less than this doesn't explain a change
+WHY_WINDOW = 9                          # steps (2 h) after a change in which the moving part is looked for
+
+
+def _time_of_day(t: datetime, z: tzinfo) -> str:
+    h = t.astimezone(z).hour
+    return ("morning" if 5 <= h < 11 else "midday" if 11 <= h < 14 else "afternoon" if 14 <= h < 18
+            else "evening" if 18 <= h < 22 else "overnight")
+
+
+def _parts(target: PlanTarget) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for p in target.parts:
+        if p.delta is not None:
+            code = _PART_GROUP.get(p.code, p.code)
+            out[code] = out.get(code, 0.0) + p.delta
+    return out
+
+
+def _moved_part(targets: Sequence[PlanTarget], i: int, ref: PlanTarget, rising: bool, z: tzinfo) -> str | None:
+    """What in the correction moved between ``ref`` and the next WHY_WINDOW steps from ``i``, in the
+    direction the change answers (a raise answers a colder feel, a lowering a warmer one)."""
+    base = _parts(ref)
+    best: tuple[float, str, int] | None = None
+    for k in range(i, min(len(targets), i + WHY_WINDOW)):
+        now = _parts(targets[k])
+        for code in set(base) | set(now):
+            d = now.get(code, 0.0) - base.get(code, 0.0)
+            if (d < 0) == rising and abs(d) >= PART_MIN and (best is None or abs(d) > abs(best[0])):
+                best = (d, code, k)
+    if best is None:
+        return None
+    d, code, k = best
+    tod = _time_of_day(targets[k].time, z)
+    when = "overnight" if tod == "overnight" else ("at midday" if tod == "midday" else f"this {tod}")
+    size, warmer = abs(d), d > 0
+    if code == "sun":
+        if warmer:
+            return f"the {tod} sun makes it feel {size:.1f} K warmer" if tod != "overnight" else                 f"sun makes it feel {size:.1f} K warmer"
+        return (f"the sun going down makes it feel {size:.1f} K cooler" if tod in ("afternoon", "evening")
+                else f"less sun makes it feel {size:.1f} K cooler")
+    if code == "glass":
+        return f"the windows feel {size:.1f} K {'less cold' if warmer else 'colder'} {when}"
+    if code == "floor":
+        return (f"the warm floor makes it feel {size:.1f} K warmer {when}" if warmer
+                else f"the floor cools, so it feels {size:.1f} K cooler {when}")
+    if code == "radiators":
+        return f"the radiators make it feel {size:.1f} K {'warmer' if warmer else 'cooler'} {when}"
+    if code == "humidity":
+        return f"humidity makes it feel {size:.1f} K {'warmer' if warmer else 'cooler'}"
+    return None
+
+
+def _change_reasons(changes, times, targets, target, room, z, current, since=None) -> list[Reason]:
     out: list[Reason] = []
     n = len(times)
     index = {t: i for i, t in enumerate(times)}
     prev = current
     shown_until = -1
+    ref = since or targets[0]  # when the setpoint was last set: what moved since explains a change
+    feels = [x.feels_like for x in targets]
     for t, v in changes:
         i = index[t]
         rising = v > prev
         prev_v, prev = prev, v
         if i <= shown_until:  # the rest of a ramp already explained
             continue
+        # Warm on time / ease off: driven by a change in the feels-like target itself.
         j = next((j for j in range(i, min(n, i + 17))
-                  if (target[j] > target[i] + 0.2 if rising else target[j] < target[i] - 0.2)), None)
+                  if (feels[j] > feels[i] + 0.2 if rising else feels[j] < feels[i] - 0.2)), None)
         end = i
         while end + 1 < n and any(c[0] == times[end + 1] for c in changes):
             end += 1
@@ -449,6 +510,14 @@ def _change_reasons(changes, times, targets, target, room, z, current) -> list[R
                     f"{targets[j].feels_like:.1f} by {_hm(times[j], z)} without overshooting")
         else:
             verb = "raises" if rising else "lowers"
-            text = f"{verb} to {final:.1f} at {_hm(t, z)} to feel like {targets[i].feels_like:.1f}"
+            moved = feels[i] - ref.feels_like
+            if (moved > 0) == rising and abs(moved) >= 0.2:  # the target changed before this change
+                text = (f"{verb} to {final:.1f} at {_hm(t, z)} to feel like {feels[i]:.1f} "
+                        f"instead of {ref.feels_like:.1f}")
+            elif why := _moved_part(targets, i, ref, rising, z):  # the correction moved, not the target
+                text = f"{verb} to {final:.1f} at {_hm(t, z)}: {why}"
+            else:
+                text = f"{verb} to {final:.1f} at {_hm(t, z)} to feel like {feels[i]:.1f}"
         out.append(Reason(code="plan_change", text=text, delta=round(final - prev_v, 3)))
+        ref = targets[i]
     return out

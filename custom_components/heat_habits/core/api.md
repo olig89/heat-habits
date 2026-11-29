@@ -423,6 +423,7 @@ class PlanTarget:              # one per 15-min step, built by the engine
     lessons: int               # lessons behind the slot (0: borrowed or the frozen default)
     correction: float          # expected feels-like correction then (forecast outdoor, forecast sun)
     bias: float = 0.0          # thermostat sensor bias (held at now's)
+    parts: tuple[Reason, ...] = ()   # the correction's parts then (HH-41: which part moved)
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PlanStep:
@@ -448,14 +449,23 @@ def plan(*, now: datetime, room: RoomConfig, current_setpoint: float, targets: S
          fit: ThermalFit | None, start: Sequence[ThermalRow], inputs: SimInputs,
          earliest_change: datetime | None = None, max_changes: int = 8,
          price_now: str | None = None, price: Any = None, band: float = BAND,
-         simulate: Callable[..., Trajectory | None] | None = None, tz: str | tzinfo = "UTC") -> Plan
+         simulate: Callable[..., Trajectory | None] | None = None, tz: str | tzinfo = "UTC",
+         since: PlanTarget | None = None) -> Plan
     """Dynamic programming over (change slot, setpoint level): cost = comfort error (below the band
     × BELOW_COST) + a penalty per change; weak slots cost only a deviation from the current
     setpoint. No change before earliest_change (a hold, the 15-min spacing); at most max_changes.
     price_now "hold_back": no level above the current setpoint; "boost": none below. `price`
     (v0.3) is accepted and ignored. Not plannable(fit): the heating type's DEFAULT_LEAD (raises
     that much early, lowerings on time), Plan.default = True and a reason says so. `simulate`
-    defaults to thermal.simulate (tests inject one). tz words the reasons."""
+    defaults to thermal.simulate (tests inject one). tz words the reasons. `since` = the target
+    and correction parts when the current setpoint was set (the engine passes them)."""
+
+Change reasons (HH-41): a change the feels-like target asks for ahead keeps the warm-on-time /
+ease-off wording; one answering a target change since the setpoint was set says "to feel like
+20.8 instead of 21.6"; one driven by the correction names the part that moved most since then
+in the matching direction, with its size and the time of day ("lowers to 25.0 at 16:00: the
+afternoon sun makes it feel 0.4 K warmer", "raises to 25.5 at 02:00: the windows feel 0.3 K
+colder overnight").
 ```
 
 A search state is (setpoint, room temperature to 0.2 K, heat on its way to 0.5 duty-steps),
