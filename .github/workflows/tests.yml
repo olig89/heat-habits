@@ -31,7 +31,12 @@ jobs:
         run: python -c "import custom_components.heat_habits.core"
       - name: core tests
         run: python -m pytest -q -W ignore::pytest.PytestConfigWarning tests/core
-      # From HH-09: a replay smoke run on the synthetic fixture goes here.
+      - name: replay smoke run (synthetic cold snap, no Home Assistant)
+        run: |
+          python tools/replay.py tests/fixtures/snapshot_cold_snap --report too_cold:2026-11-19T00:00:2026-11-22T00:00 --out "$RUNNER_TEMP/replay"
+          test "$(wc -l < "$RUNNER_TEMP/replay/replay.csv")" -eq 169
+          grep -q "too_cold, Thu 19 Nov 00:00 to Sun 22 Nov 00:00" "$RUNNER_TEMP/replay/replay.md"
+          python tools/replay.py tests/fixtures/snapshot_basic --out "$RUNNER_TEMP/replay-basic"
 
   ha:
     if: github.event.pull_request.draft == false

@@ -356,7 +356,7 @@ class RoomEngine:
         pref, conf, count = preferred(self._prefs, slot)
         args = dict(now=now, room=self._room, slot=slot, preferred_feels_like=pref, confidence=conf,
                     lesson_count=count, feels_like=f, blend=b, heating_effect=effect, lessons=self._lessons,
-                    conditions=c, reports=self._reports, tz=self._hub.tz)
+                    conditions=c, reports=self._reports_for(slot), tz=self._hub.tz)
         s = suggest(**args)
 
         rate = ttt = None
@@ -380,6 +380,12 @@ class RoomEngine:
                           reasons=notes)
         self._last_state = state
         return state
+
+    def _reports_for(self, slot: Slot) -> list[ComfortReport]:
+        """The applied reports that cover this slot (the ones a suggestion here may cite)."""
+        z = self._hub.tz
+        return [r for r in self._reports
+                if any(slot_of(t, z) == slot for t, _, _ in self._targets.get(_report_key(r), ()))]
 
     def _expected(self, view: _View, now: datetime) -> float | None:
         """The heat-up model's expectation for a one-sensor room (blend's ``expected_temp``)."""
