@@ -78,7 +78,7 @@ def frozen_default(feels_like_then: float | Mapping[Slot, float]) -> dict[Slot, 
     return dict.fromkeys(ALL_SLOTS, round(float(feels_like_then), 3))
 
 
-def _spread(lesson: Lesson, z: tzinfo) -> list[tuple[datetime, float]]:
+def spread(lesson: Lesson, z: tzinfo) -> list[tuple[datetime, float]]:
     """(time, weight factor) for each slot a lesson weighs in."""
     day = lesson.time.astimezone(z).date()
     out = []
@@ -98,7 +98,7 @@ def fit_preferences(lessons: Sequence[Lesson], report_targets: Sequence[tuple[da
     for n, lesson in enumerate(lessons):
         if lesson.time >= now:
             continue
-        for t, factor in _spread(lesson, z):
+        for t, factor in spread(lesson, z):
             items.append((t, lesson.feels_like_target, lesson.weight * factor, n))
     items += [(t, target, w, None) for t, target, w in report_targets if t < now]
 
