@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
     from homeassistant.helpers.typing import ConfigType
 
-PLATFORMS: list[str] = []
+PLATFORMS: list[str] = ["button", "select", "sensor"]
 
 
 def _config_entry_only(config: dict[str, Any]) -> dict[str, Any]:
@@ -33,7 +33,10 @@ CONFIG_SCHEMA = _config_entry_only
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Set up the integration (services are registered here from HH-14 on)."""
+    """Set up the integration: its service (registered here, so it exists even before a hub loads)."""
+    from .services import async_register_services
+
+    async_register_services(hass)
     return True
 
 
@@ -41,9 +44,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up the hub entry."""
     from homeassistant.helpers.start import async_at_started
 
+    from .journal import async_attach
     from .runtime import HeatHabitsRuntime
 
     runtime = HeatHabitsRuntime(hass, entry)
+    async_attach(hass, runtime)  # logbook entries for lessons and reports
     await runtime.async_load()  # a removed room's data (and history nothing uses any more) goes here
     entry.runtime_data = runtime
 

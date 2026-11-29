@@ -40,7 +40,7 @@ from .const import DOMAIN
 from .core.engine import RoomEngine
 from .core.series import classify_context
 from .core.snapshot import Snapshot, build_snapshot
-from .core.types import HubConfig, Lesson, RoomConfig, RoomState
+from .core.types import ComfortReport, Feeling, HubConfig, Lesson, RoomConfig, RoomState
 from .recorder_adapter import Bootstrap, async_read_rows, state_to_row
 from .storage import KEEP, HabitsStore
 
@@ -51,6 +51,9 @@ HOLD = timedelta(seconds=1)
 STEP_SPAN = timedelta(days=15)  # an hourly step's history: 24 h + lag, and 14 days for agreement and the default
 RAW_KEEP = STEP_SPAN            # raw rows kept in memory; older history is in the 15-min store
 NIGHTLY = {"hour": 3, "minute": 30, "second": 0}  # local time
+MODE_OFF = "off"
+MODE_SUGGEST = "suggest"
+MODES = (MODE_OFF, MODE_SUGGEST)
 
 
 def _time(row: Mapping[str, Any]) -> datetime:
@@ -110,6 +113,8 @@ class HeatHabitsRuntime:
         self.coordinator: DataUpdateCoordinator[dict[str, RoomState | None]] = DataUpdateCoordinator(
             hass, _LOGGER, config_entry=entry, name=DOMAIN, update_interval=None)
         self.lesson_listeners: list[Callable[[RoomConfig, tuple[Lesson, ...]], None]] = []
+        self._logged: set[tuple[str, datetime]] = set()  # lessons already passed to the listeners
+        self.report_listeners: list[Callable[[RoomConfig, ComfortReport], None]] = []
         self._live: Rows = {}  # changes seen before the recorder has been read
         self._lock = asyncio.Lock()
         self._unsubs: list[CALLBACK_TYPE] = []
@@ -135,12 +140,56 @@ class HeatHabitsRuntime:
                 except (ValueError, KeyError, TypeError):
                     _LOGGER.exception("Could not restore what %s learnt; starting it afresh", room.name)
             self.engines[room_id] = engine or RoomEngine(room, self.hub)
-            self.states[room_id] = self.engines[room_id].last_state
+            self.states[room_id] = self.engines[room_id].last_state if self.learning(room_id) else None
+            self._logged.update((room_id, x.time) for x in self.engines[room_id].lessons)
         if self.entities:
             self._unsubs.append(async_track_state_change_event(self.hass, sorted(self.entities), self._on_change))
 
     def is_new(self, room_id: str) -> bool:
         return "bootstrapped" not in self.store.room(room_id)
+
+    # --- modes, reports, reset (HH-14) ---------------------------------------------------
+
+    def mode(self, room_id: str) -> str:
+        return self.store.room(room_id).get("mode", MODE_SUGGEST)
+
+    def learning(self, room_id: str) -> bool:
+        return self.mode(room_id) != MODE_OFF
+
+    async def async_set_mode(self, room_id: str, mode: str) -> None:
+        """Off: the room stops learning and shows nothing. Back on: what changed while it was off
+        is never learnt, and it steps at once."""
+        if mode not in MODES:
+            raise ValueError(mode)
+        if mode == self.mode(room_id):
+            return
+        now = dt_util.utcnow()
+        self.store.room(room_id)["mode"] = mode
+        if mode == MODE_OFF:
+            self.states[room_id] = None
+            self.store.schedule_save()
+            self._publish()
+            return
+        self.engines[room_id].skip_changes(now)
+        await self.async_step(now, [room_id])
+
+    async def async_report(self, room_id: str, feeling: Feeling, *, start: datetime | None = None,
+                           end: datetime | None = None, user_id: str | None = None,
+                           now: datetime | None = None) -> ComfortReport:
+        """A comfort report, now or for a past stretch; it applies at the step taken right away."""
+        now = now or dt_util.utcnow()
+        report = ComfortReport(room_id=room_id, feeling=feeling, made_at=now, start=start, end=end, user_id=user_id)
+        self.engines[room_id].add_report(report)
+        for listener in self.report_listeners:
+            listener(self.rooms[room_id], report)
+        await self.async_step(now, [room_id])
+        return report
+
+    async def async_reset(self, room_id: str) -> None:
+        """Forget what the room learnt (lessons, reports, preferences); the physics stays."""
+        async with self._lock:
+            self.engines[room_id].reset()
+        await self.async_step(None, [room_id])
 
     async def async_shutdown(self) -> None:
         """Stop listening and the schedules, let a running step finish, save."""
@@ -229,10 +278,10 @@ class HeatHabitsRuntime:
         self.bootstrapped = True
         snap = await self.hass.async_add_executor_job(self.snapshot, now)
         self.store.add_history(snap, through=now, duty_entities=self.duty_entities)
-        for room_id in self.rooms:
+        for room_id in [r for r in self.rooms if self.learning(r)]:
             new = self.is_new(room_id)
             state, saved = await self.hass.async_add_executor_job(self._bootstrap_room, room_id, snap, now, new)
-            self._stepped(room_id, state, saved)
+            self._stepped(room_id, state, saved, log=not new)  # history's lessons go unlogged
             if new:
                 self.store.room(room_id)["bootstrapped"] = now.isoformat()
         await self.store.async_save()
@@ -260,7 +309,7 @@ class HeatHabitsRuntime:
         now = now or dt_util.utcnow()
         async with self._lock:
             snap = await self.hass.async_add_executor_job(self.snapshot, now, STEP_SPAN)
-            for room_id in room_ids if room_ids is not None else list(self.rooms):
+            for room_id in [r for r in (room_ids if room_ids is not None else self.rooms) if self.learning(r)]:
                 state, saved = await self.hass.async_add_executor_job(self._step_room, room_id, snap, now)
                 self._stepped(room_id, state, saved)
             self.store.add_history(snap, through=now, duty_entities=self.duty_entities)
@@ -277,7 +326,7 @@ class HeatHabitsRuntime:
         now = now or dt_util.utcnow()
         async with self._lock:
             snap = await self.hass.async_add_executor_job(self.snapshot, now)
-            for room_id in list(self.rooms):
+            for room_id in [r for r in self.rooms if self.learning(r)]:
                 saved = await self.hass.async_add_executor_job(self._refit_room, room_id, snap, now)
                 self.store.room(room_id)["engine"] = saved
             self.store.schedule_save()
@@ -287,12 +336,16 @@ class HeatHabitsRuntime:
         engine.nightly_refit(now, snap.room_history(room_id))
         return engine.to_dict()
 
-    def _stepped(self, room_id: str, state: RoomState, saved: dict[str, Any]) -> None:
+    def _stepped(self, room_id: str, state: RoomState, saved: dict[str, Any], *, log: bool = True) -> None:
         self.states[room_id] = state
         self.store.room(room_id)["engine"] = saved
-        if state.new_lessons:
+        new = tuple(x for x in state.new_lessons if (room_id, x.time) not in self._logged)
+        if not log:
+            self._logged.update((room_id, x.time) for x in new)
+        elif new:
+            self._logged.update((room_id, x.time) for x in new)
             for listener in self.lesson_listeners:
-                listener(self.rooms[room_id], state.new_lessons)
+                listener(self.rooms[room_id], new)
 
     @callback
     def _publish(self) -> None:
