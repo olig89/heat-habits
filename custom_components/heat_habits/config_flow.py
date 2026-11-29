@@ -32,6 +32,7 @@ from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.selector import (
     AreaSelector,
+    BooleanSelector,
     AreaSelectorConfig,
     EntitySelector,
     EntitySelectorConfig,
@@ -60,6 +61,7 @@ from .const import (
     CONF_LUX,
     CONF_NEIGHBOURS,
     CONF_OCCUPANCY,
+    CONF_OPEN_METEO,
     CONF_OUTDOOR,
     CONF_PRICE_ADVICE,
     CONF_REFERENCE_SENSOR,
@@ -70,6 +72,7 @@ from .const import (
     CONF_WEATHER,
     DEFAULT_CLAMP_MAX,
     DEFAULT_CLAMP_MIN,
+    DEFAULT_OPEN_METEO,
     DEFAULT_STEP,
     DOMAIN,
     FACADE_NONE,
@@ -164,7 +167,7 @@ class HeatHabitsConfigFlow(ConfigFlow, domain=DOMAIN):
                 return self.async_create_entry(
                     title=NAME, data=data,
                     options={CONF_CLAMP_MIN: DEFAULT_CLAMP_MIN, CONF_CLAMP_MAX: DEFAULT_CLAMP_MAX,
-                             CONF_STEP: DEFAULT_STEP})
+                             CONF_STEP: DEFAULT_STEP, CONF_OPEN_METEO: DEFAULT_OPEN_METEO})
         return self.async_show_form(step_id="user", data_schema=_hub_schema(user_input or {}), errors=errors)
 
     async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -179,14 +182,16 @@ class HeatHabitsConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class HeatHabitsOptionsFlow(OptionsFlow):
-    """Limits for every room's suggestions: lowest and highest setpoint, step."""
+    """Limits for every room's suggestions (lowest and highest setpoint, step), and whether to
+    fetch sunshine from Open-Meteo."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
             options = {CONF_CLAMP_MIN: float(user_input[CONF_CLAMP_MIN]),
                        CONF_CLAMP_MAX: float(user_input[CONF_CLAMP_MAX]),
-                       CONF_STEP: float(user_input[CONF_STEP])}
+                       CONF_STEP: float(user_input[CONF_STEP]),
+                       CONF_OPEN_METEO: bool(user_input.get(CONF_OPEN_METEO, DEFAULT_OPEN_METEO))}
             if options[CONF_CLAMP_MIN] >= options[CONF_CLAMP_MAX]:
                 errors[CONF_CLAMP_MAX] = "max_not_above_min"
             elif options[CONF_CLAMP_MAX] - options[CONF_CLAMP_MIN] < options[CONF_STEP]:
@@ -203,6 +208,7 @@ class HeatHabitsOptionsFlow(OptionsFlow):
         schema = dict([temp(CONF_CLAMP_MIN, DEFAULT_CLAMP_MIN), temp(CONF_CLAMP_MAX, DEFAULT_CLAMP_MAX)])
         schema[vol.Required(CONF_STEP, default=values.get(CONF_STEP, DEFAULT_STEP))] = NumberSelector(
             NumberSelectorConfig(min=0.1, max=1.0, step=0.1, unit_of_measurement="K", mode=NumberSelectorMode.BOX))
+        schema[vol.Required(CONF_OPEN_METEO, default=values.get(CONF_OPEN_METEO, DEFAULT_OPEN_METEO))] =             BooleanSelector()
         return self.async_show_form(step_id="init", data_schema=vol.Schema(schema), errors=errors)
 
 

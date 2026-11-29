@@ -15,6 +15,19 @@ TO_REDACT = {"latitude", "longitude", "user_id"}
 RECENT_LESSONS = 50
 
 
+def _sunshine(runtime: Any) -> dict[str, Any]:
+    sun = runtime.sunshine
+    dni = sun.inputs.dni.points if sun.inputs else ()
+    return {
+        "enabled": sun.enabled,
+        "fetched_at": sun.fetched_at.isoformat() if sun.fetched_at else None,
+        "error": sun.error,
+        "from": dni[0][0].isoformat() if dni else None,
+        "to": dni[-1][0].isoformat() if dni else None,
+        "hours": len(dni),
+    }
+
+
 async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
     runtime = entry.runtime_data
     store = runtime.store.data
@@ -43,6 +56,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
         },
         "hub": runtime.hub.to_dict(),
         "bootstrap": runtime.bootstrap,
+        "sunshine": _sunshine(runtime),
         "history": {
             "saved_through": store.saved_through.isoformat() if store.saved_through else None,
             "quarters": {k: {"start": q.start.isoformat(), "count": len(q.values)}

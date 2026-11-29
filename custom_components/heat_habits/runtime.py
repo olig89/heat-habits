@@ -20,6 +20,7 @@ reads local time itself from ``HubConfig.tz``.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta
@@ -36,13 +37,14 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from .configs import hub_config, neighbour_areas, room_configs, used_entities
-from .const import DOMAIN
+from .const import CONF_OPEN_METEO, DEFAULT_OPEN_METEO, DOMAIN
 from .core.engine import RoomEngine
 from .core.series import classify_context
 from .core.snapshot import Snapshot, build_snapshot
-from .core.types import ComfortReport, Feeling, HubConfig, Lesson, RoomConfig, RoomState
+from .core.types import ComfortReport, Feeling, HubConfig, Lesson, RoomConfig, RoomHistory, RoomState
 from .recorder_adapter import Bootstrap, async_read_rows, state_to_row
 from .storage import KEEP, HabitsStore
+from .sunshine import Sunshine
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -119,6 +121,7 @@ class HeatHabitsRuntime:
         self._lock = asyncio.Lock()
         self._unsubs: list[CALLBACK_TYPE] = []
         self._closed = False
+        self.sunshine = Sunshine(hass, enabled=entry.options.get(CONF_OPEN_METEO, DEFAULT_OPEN_METEO))
 
     @property
     def duty_entities(self) -> set[str]:
@@ -129,7 +132,12 @@ class HeatHabitsRuntime:
     async def async_load(self) -> None:
         """Load the store, forget removed rooms, restore engines, start listening for changes."""
         await self.store.async_load()
-        if self.store.prune(set(self.rooms), self.entities):
+        self.sunshine = Sunshine(self.hass, enabled=self.sunshine.enabled, stored=self.store.data.sun)
+        changed = self.store.prune(set(self.rooms), self.entities)
+        if not self.sunshine.enabled and self.store.data.sun is not None:
+            self.store.data.sun = None  # turned off: what was fetched goes
+            changed = True
+        if changed:
             await self.store.async_save()
         for room_id, room in self.rooms.items():
             saved = self.store.room(room_id).get("engine")
@@ -253,6 +261,10 @@ class HeatHabitsRuntime:
         return build_snapshot(self.hub, list(self.rooms.values()), rows, areas=self.areas, start=start,
                               end=now + HOLD)
 
+    def history(self, snap: Snapshot, room_id: str) -> RoomHistory:
+        """One room's history, with the hub's sunshine (the same for every room)."""
+        return dataclasses.replace(snap.room_history(room_id), sun=self.sunshine.history_inputs)
+
     # --- bootstrap -----------------------------------------------------------------------
 
     async def async_bootstrap(self, now: datetime | None = None) -> None:
@@ -273,6 +285,8 @@ class HeatHabitsRuntime:
         self._publish()
 
     async def _async_bootstrap(self, now: datetime) -> None:
+        if await self.sunshine.async_refresh(now, keep=KEEP, full=True):
+            self.store.data.sun = self.sunshine.to_dict()
         await self.async_read_recorder(now)
         self._merge_live()
         self.bootstrapped = True
@@ -290,7 +304,7 @@ class HeatHabitsRuntime:
                         new: bool) -> tuple[RoomState, dict[str, Any]]:
         """In an executor job: a new room is fitted on its history first, then every room steps."""
         engine = self.engines[room_id]
-        history = snap.room_history(room_id)
+        history = self.history(snap, room_id)
         if new:
             engine.nightly_refit(now, history)
         return engine.hourly_step(now, history), engine.to_dict()
@@ -307,6 +321,8 @@ class HeatHabitsRuntime:
         """An hourly step for the rooms (all by default), then store and publish. Also used right
         after a report or a reset (the engine allows steps off the hour)."""
         now = now or dt_util.utcnow()
+        if await self.sunshine.async_refresh(now, keep=KEEP):
+            self.store.data.sun = self.sunshine.to_dict()
         async with self._lock:
             snap = await self.hass.async_add_executor_job(self.snapshot, now, STEP_SPAN)
             for room_id in [r for r in (room_ids if room_ids is not None else self.rooms) if self.learning(r)]:
@@ -319,7 +335,7 @@ class HeatHabitsRuntime:
 
     def _step_room(self, room_id: str, snap: Snapshot, now: datetime) -> tuple[RoomState, dict[str, Any]]:
         engine = self.engines[room_id]
-        return engine.hourly_step(now, snap.room_history(room_id)), engine.to_dict()
+        return engine.hourly_step(now, self.history(snap, room_id)), engine.to_dict()
 
     async def async_refit(self, now: datetime | None = None) -> None:
         """The nightly refit on everything kept (90 days), in executor jobs."""
@@ -333,7 +349,7 @@ class HeatHabitsRuntime:
 
     def _refit_room(self, room_id: str, snap: Snapshot, now: datetime) -> dict[str, Any]:
         engine = self.engines[room_id]
-        engine.nightly_refit(now, snap.room_history(room_id))
+        engine.nightly_refit(now, self.history(snap, room_id))
         return engine.to_dict()
 
     def _stepped(self, room_id: str, state: RoomState, saved: dict[str, Any], *, log: bool = True) -> None:

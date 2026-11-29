@@ -9,7 +9,8 @@ What it holds:
   (``quarters.py``), so later refits see more than the recorder keeps; ``key`` is the entity id,
   or ``entity_id@attribute`` for a numeric attribute;
 - ``climate[entity_id]``: each thermostat's anchors plus duty and temperature per quarter;
-- ``saved_through``: the end of the last stored quarter.
+- ``saved_through``: the end of the last stored quarter;
+- ``sun``: the Open-Meteo sunshine fetched so far (``sunshine.py``), also kept 90 days.
 
 A room's data goes when its subentry is removed (``prune``), all of it when the entry is
 removed (``async_remove``). Version bumps go through ``_async_migrate_func``.
@@ -31,7 +32,7 @@ from .core.snapshot import Snapshot
 from .quarters import ATTR_SEP, ClimateQuarters, Quarters, climate_rows, downsample, key_for
 
 STORAGE_VERSION = 1
-STORAGE_MINOR_VERSION = 1
+STORAGE_MINOR_VERSION = 2  # 1.2 adds "sun" (HH-18b)
 KEEP = timedelta(days=90)
 SAVE_DELAY = 60.0  # seconds; saves are debounced
 
@@ -56,6 +57,7 @@ class HabitsData:
     quarters: dict[str, Quarters] = field(default_factory=dict)
     climate: dict[str, ClimateQuarters] = field(default_factory=dict)
     saved_through: datetime | None = None
+    sun: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -63,6 +65,7 @@ class HabitsData:
             "quarters": {k: q.to_dict() for k, q in self.quarters.items()},
             "climate": {k: c.to_dict() for k, c in self.climate.items()},
             "saved_through": self.saved_through.isoformat() if self.saved_through else None,
+            "sun": self.sun,
         }
 
     @classmethod
@@ -74,6 +77,7 @@ class HabitsData:
             quarters={k: Quarters.from_dict(v) for k, v in data.get("quarters", {}).items()},
             climate={k: ClimateQuarters.from_dict(v) for k, v in data.get("climate", {}).items()},
             saved_through=datetime.fromisoformat(through) if through else None,
+            sun=data.get("sun"),
         )
 
 

@@ -33,6 +33,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry,
 
 
 class _Temperature(RoomEntity, SensorEntity):
+    _credits_sun = True  # blend (sun on a sensor), feels-like (sun on people), suggestion
     _attr_device_class = SensorDeviceClass.TEMPERATURE
     _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
     _attr_state_class = SensorStateClass.MEASUREMENT
@@ -122,6 +123,7 @@ class TimeToTemperatureSensor(RoomEntity, SensorEntity):
 
     _attr_device_class = SensorDeviceClass.DURATION
     _attr_native_unit_of_measurement = UnitOfTime.MINUTES
+    _credits_sun = True  # the heat-up model has a sun term
 
     def __init__(self, runtime: HeatHabitsRuntime, room: RoomConfig) -> None:
         super().__init__(runtime, room, "time_to_temperature")
@@ -138,6 +140,7 @@ class HeatUpRateSensor(RoomEntity, SensorEntity):
     """K per hour the room gains with the heating fully on, now (negative: it can't keep up)."""
 
     _attr_native_unit_of_measurement = "K/h"
+    _credits_sun = True
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_suggested_display_precision = 2
 
