@@ -19,7 +19,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry,
     def make(runtime: HeatHabitsRuntime, room: RoomConfig):
         return [*(FeelingButton(runtime, room, f) for f in Feeling), ResetButton(runtime, room)]
 
-    add_room_entities(entry, async_add_entities, make)
+    add_room_entities(entry, async_add_entities, "button", make)
 
 
 class _RoomButton(RoomEntity, ButtonEntity):

@@ -30,6 +30,13 @@ def device_name(room: RoomConfig) -> str:
     return f"{room.name} {NAME}"
 
 
+def object_base(room: RoomConfig) -> str:
+    """The start of a room's entity ids: ``<area id>_heat_habits``. From the area id, not the
+    device name, so "Mia's Room" gives ``mias_room_heat_habits_*`` rather than
+    ``mia_s_room_heat_habits_*`` (HH-25). Only new entities get it: existing ones keep their ids."""
+    return f"{slugify(room.room_id)}_heat_habits"
+
+
 def room_device(entry_id: str, room: RoomConfig) -> DeviceInfo:
     """No ``suggested_area``: Home Assistant would put the area in front of every entity id
     (``sensor.bathroom_bathroom_heat_habits_temperature``)."""
@@ -50,7 +57,7 @@ def async_migrate_entity_ids(hass: HomeAssistant, entry: ConfigEntry, rooms: Ite
     reg = er.async_get(hass)
     for room in rooms:
         old = slugify(room.name)
-        new = slugify(device_name(room))
+        new = object_base(room)
         prefix = room_unique_id(entry.entry_id, room.room_id, "")
         for item in er.async_entries_for_config_entry(reg, entry.entry_id):
             if not item.unique_id.startswith(prefix):
@@ -63,15 +70,19 @@ def async_migrate_entity_ids(hass: HomeAssistant, entry: ConfigEntry, rooms: Ite
                 reg.async_update_entity(item.entity_id, new_entity_id=target)
 
 
-def add_room_entities(entry: ConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback,
-                      make: Callable[[HeatHabitsRuntime, RoomConfig], Iterable[Entity]]) -> None:
-    """Each room's entities, attached to its subentry (one device per room)."""
+def add_room_entities(entry: ConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback, domain: str,
+                      make: Callable[[HeatHabitsRuntime, RoomConfig], Iterable[RoomEntity]]) -> None:
+    """Each room's entities, attached to its subentry (one device per room). Each suggests the id
+    ``<domain>.<area id>_heat_habits_<key>``; Home Assistant uses it only for a new entity."""
     runtime: HeatHabitsRuntime = entry.runtime_data
     for subentry_id, subentry in entry.subentries.items():
         if subentry.subentry_type != SUBENTRY_ROOM or subentry.unique_id not in runtime.rooms:
             continue
         room = runtime.rooms[subentry.unique_id]
-        async_add_entities(list(make(runtime, room)), config_subentry_id=subentry_id)
+        entities = list(make(runtime, room))
+        for entity in entities:
+            entity.entity_id = f"{domain}.{object_base(room)}_{entity.key}"
+        async_add_entities(entities, config_subentry_id=subentry_id)
 
 
 class RoomEntity(CoordinatorEntity):
@@ -84,6 +95,7 @@ class RoomEntity(CoordinatorEntity):
         super().__init__(runtime.coordinator)
         self.runtime = runtime
         self.room = room
+        self.key = key
         self._attr_translation_key = key
         self._attr_unique_id = room_unique_id(runtime.entry.entry_id, room.room_id, key)
         self._attr_device_info = room_device(runtime.entry.entry_id, room)
