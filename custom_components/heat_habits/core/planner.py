@@ -337,7 +337,7 @@ def _search(blocks, first, levels, current, target, weak, band, max_changes, fit
     states: list[tuple[float, _Path]] = [(round(current, 3), root)]
     for s, e in blocks:
         nxt: dict[tuple, tuple[float, _Path]] = {}
-        choices = levels if s >= first else []
+        choices = levels if s >= first and not weak[s] else []  # no change starts in a weak slot
         for p, st in states:
             tried: set[float] = set()
             for q in (choices or [p]):
@@ -399,7 +399,7 @@ def _default_path(room, blocks, first, levels, current, need, weak, max_changes,
     setpoints: list[float] = []
     level, writes = current, 0
     for s, e in blocks:
-        if s >= first:
+        if s >= first and not weak[s]:  # no change starts in a weak slot
             q = _nearest(levels, max(want[s:e]))
             w = _writes(level, q)
             if writes + w <= max_changes:

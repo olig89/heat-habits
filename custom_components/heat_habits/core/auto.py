@@ -13,7 +13,8 @@ that turn a plan into at most one write, whatever the plan wants:
 - A change that comes out of a restart (``after_restart``) never starts a hold.
 - **Hard limits:** at most ``MAX_STEP`` per write, one write per ``WRITE_SPACING``,
   ``MAX_WRITES_PER_DAY`` per local day, within the clamps and the thermostat's own limits.
-- Nothing is written from a plan older than ``PLAN_MAX_AGE``.
+- Nothing is written from a plan older than ``PLAN_MAX_AGE``, nor in a weak slot (borrowed, low
+  confidence: no writes on weak data).
 """
 
 from __future__ import annotations
@@ -205,6 +206,9 @@ def choose(state: AutoState, *, now: datetime, mode: str, paused: bool, live: fl
     target = plan.setpoint_at(now)
     if target is None:
         return none("no_plan", "the plan doesn't cover now")
+    here = plan.step_at(now)
+    if here is not None and here.weak:
+        return none("weak", "little is learnt for now: the setpoint stays")
     target = min(max(target, lo), hi)
     last = state.last_write
     if abs(target - live) < step / 2.0 - 1e-9:

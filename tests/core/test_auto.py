@@ -245,3 +245,12 @@ def test_a_change_during_preheat_is_a_low_weight_lesson():
     by_time = {x.time: x for x in eng.lessons}
     assert by_time[at(MONDAY, 5, 30)].weight == 0.5      # maybe a reaction to the pre-heat
     assert by_time[at(MONDAY, 13)].weight == 1.0
+
+
+def test_never_writes_in_a_weak_slot():
+    start = at(MONDAY, 6)
+    steps = tuple(PlanStep(time=start + k * PLAN_STEP, setpoint=22.0, target=22.0, t_room=None, weak=k < 4)
+                  for k in range(48))
+    st = AutoState(plan=Plan(made_at=start, steps=steps, changes=((start, 22.0),)))
+    assert decide_at(st, at(MONDAY, 6, 30), 20.0).reasons[0].code == "weak"
+    assert decide_at(st, at(MONDAY, 7, 0), 20.0).action == "write"
