@@ -7,7 +7,7 @@
 
 // Must match manifest.json and const.py VERSION (a test checks). Compared with the running
 // integration so a tab still holding old page code after an update says so.
-const PANEL_VERSION = "0.1.3";
+const PANEL_VERSION = "0.1.4";
 
 const MODE_LABEL = { off: "Off", suggest: "Suggest" };
 const MODE_HELP = {
@@ -17,8 +17,8 @@ const MODE_HELP = {
 // "Just right" stays an entity and a service value, but the page doesn't offer it (Oli, HH-26:
 // nobody reports it).
 const FEELINGS = [
-  ["too_cold", "Too cold", "mdi:snowflake-thermometer"],
-  ["too_warm", "Too warm", "mdi:sun-thermometer"],
+  ["too_cold", "Cold", "mdi:snowflake-thermometer"],
+  ["too_warm", "Warm", "mdi:sun-thermometer"],
 ];
 const ROOM_TYPE_ICON = { bathroom: "mdi:shower", bedroom: "mdi:bed", living: "mdi:sofa" };
 const FEELING_LABEL = { too_cold: "Too cold", just_right: "Just right", too_warm: "Too warm" };
@@ -808,6 +808,7 @@ const STYLES = `
   .chip.sel { font-size:13px; }
   .chip .x { font:inherit; background:none; border:none; cursor:pointer; color: var(--secondary-text-color); padding:0 2px; }
   .feelrow { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:14px; }
+  .btn.feel { white-space: nowrap; }
   .btn.feel-too_cold { border-color: var(--state-climate-cool-color, #2b9af9); color: var(--state-climate-cool-color, #2b9af9); }
   .btn.feel-too_warm { border-color: var(--state-climate-heat-color, #ff8100); color: var(--state-climate-heat-color, #ff8100); }
   .pill { font:inherit; font-size:12px; border-radius:12px; padding:3px 8px; border:1px solid var(--divider-color); background: var(--secondary-background-color); color: var(--primary-text-color); }
