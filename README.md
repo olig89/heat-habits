@@ -54,6 +54,13 @@ Sunshine comes from [Open-Meteo](https://open-meteo.com/) (free, no account), in
 
 Each room becomes a device, "*Area* Heat Habits", with the entities above, so their ids stay clear of the room's own sensors: `sensor.bathroom_heat_habits_temperature`, `sensor.bathroom_heat_habits_feels_like`, `sensor.bathroom_heat_habits_suggested_setpoint`, `select.bathroom_heat_habits_mode`, `button.bathroom_heat_habits_too_cold`, and so on.
 
+## The Heat Habits page
+
+Heat Habits adds a page to the sidebar.
+
+- **Rooms** (everyone): a card per room with its temperature, what it feels like, the suggested setpoint and why, time to temperature, whether its heating works, how often the suggestion matched what you set, and its mode. **Too cold**, **Just right** and **Too warm** are on each card. Open a room for the parts of its feels-like, every reason behind the suggestion, its thermometers with their biases and weights, its heating, and the last lessons and reports.
+- **Settings** (administrators only): the house's sensors (outdoor, weather, flow temperature, price advice), sunshine from Open-Meteo on or off, the lowest and highest setpoint and the step; and adding, changing or removing rooms with every room setting. These are the same settings as on the Heat Habits entry under **Settings › Devices & services**: change them in either place.
+
 ## Telling it how a room feels
 
 Press **Too cold**, **Just right** or **Too warm** on the room's device, or use the action, which can also cover a past stretch ("too cold for the last three days"):

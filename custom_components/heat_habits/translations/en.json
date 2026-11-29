@@ -63,7 +63,8 @@
     },
     "error": {
       "max_not_above_min": "The highest setpoint must be above the lowest.",
-      "step_too_large": "The step is larger than the range between the limits."
+      "step_too_large": "The step is larger than the range between the limits.",
+      "out_of_range": "Setpoints must be between 5 and 35 °C, and the step between 0.1 and 1 K."
     }
   },
   "config_subentries": {

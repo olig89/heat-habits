@@ -7,9 +7,10 @@ Home Assistant: importing a subpackage runs this file first.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .const import DOMAIN
+from .const import DOMAIN, NAME, PANEL_COMPONENT, PANEL_URL, SIGNAL_CHANGED, STATIC_URL
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -33,10 +34,13 @@ CONFIG_SCHEMA = _config_entry_only
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Set up the integration: its service (registered here, so it exists even before a hub loads)."""
+    """Set up the integration: its service and the sidebar page's API (registered here, so they
+    exist even before a hub loads)."""
     from .services import async_register_services
+    from .websocket import async_register_websocket
 
     async_register_services(hass)
+    async_register_websocket(hass)
     return True
 
 
@@ -53,6 +57,32 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 hass.config_entries.async_update_subentry(entry, sub, data=data)
         hass.config_entries.async_update_entry(entry, minor_version=2)
     return True
+
+
+async def _async_register_panel(hass: HomeAssistant) -> None:
+    """The sidebar page, for everyone (its Settings tab is for admins: the page hides it from
+    other users and the websocket refuses their changes). Skipped where the frontend isn't
+    loaded (tests)."""
+    if hass.data.get(f"{DOMAIN}_panel") or "frontend" not in hass.config.components:
+        return
+    from homeassistant.components import panel_custom
+    from homeassistant.components.http import StaticPathConfig
+
+    www = Path(__file__).parent / "www"
+    if not hass.data.get(f"{DOMAIN}_static"):  # a route can't be registered twice
+        await hass.http.async_register_static_paths([StaticPathConfig(STATIC_URL, str(www), False)])
+        hass.data[f"{DOMAIN}_static"] = True
+    version = (await hass.async_add_executor_job((www / "heat-habits-panel.js").stat)).st_mtime_ns
+    await panel_custom.async_register_panel(
+        hass,
+        frontend_url_path=PANEL_URL,
+        webcomponent_name=PANEL_COMPONENT,
+        sidebar_title=NAME,
+        sidebar_icon="mdi:home-thermometer-outline",
+        module_url=f"{STATIC_URL}/heat-habits-panel.js?v={version}",
+        require_admin=False,
+    )
+    hass.data[f"{DOMAIN}_panel"] = True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -77,7 +107,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async_migrate_entity_ids(hass, entry, runtime.rooms.values())  # v0.1.0 ids -> <area>_heat_habits_<key>
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
+    await _async_register_panel(hass)
+    _changed(hass)
     return True
+
+
+def _changed(hass: HomeAssistant) -> None:
+    from homeassistant.helpers.dispatcher import async_dispatcher_send
+
+    async_dispatcher_send(hass, SIGNAL_CHANGED)
 
 
 async def _async_entry_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -90,6 +128,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
         await entry.runtime_data.async_shutdown()
+        _changed(hass)
     return unloaded
 
 
@@ -98,3 +137,8 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     from .storage import HabitsStore
 
     await HabitsStore(hass, entry.entry_id).async_remove()
+    if hass.data.pop(f"{DOMAIN}_panel", None):
+        from homeassistant.components import frontend
+
+        frontend.async_remove_panel(hass, PANEL_URL)
+    _changed(hass)

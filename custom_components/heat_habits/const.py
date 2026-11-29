@@ -2,6 +2,13 @@
 
 DOMAIN = "heat_habits"
 NAME = "Heat Habits"
+VERSION = "0.1.1"  # must match manifest.json and the panel's PANEL_VERSION (a test checks)
+
+# The sidebar page (HH-22).
+PANEL_URL = "heat-habits"
+PANEL_COMPONENT = "heat-habits-panel"
+STATIC_URL = "/heat_habits_static"
+SIGNAL_CHANGED = f"{DOMAIN}_changed"  # anything the page shows changed (a step, a mode, a reload)
 
 # Hub entry data: HubConfig fields except latitude, longitude and tz (from hass.config).
 CONF_OUTDOOR = "outdoor"

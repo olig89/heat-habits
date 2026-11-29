@@ -28,6 +28,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, Event, EventStateChangedData, HomeAssistant, State, callback
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import (
     async_track_state_change_event,
     async_track_time_change,
@@ -37,7 +38,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from .configs import hub_config, neighbour_areas, room_configs, used_entities
-from .const import CONF_OPEN_METEO, DEFAULT_OPEN_METEO, DOMAIN
+from .const import CONF_OPEN_METEO, DEFAULT_OPEN_METEO, DOMAIN, SIGNAL_CHANGED
 from .core.engine import RoomEngine
 from .core.series import classify_context
 from .core.snapshot import Snapshot, build_snapshot
@@ -366,3 +367,4 @@ class HeatHabitsRuntime:
     @callback
     def _publish(self) -> None:
         self.coordinator.async_set_updated_data(dict(self.states))
+        async_dispatcher_send(self.hass, SIGNAL_CHANGED)

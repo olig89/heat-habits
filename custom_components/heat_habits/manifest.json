@@ -2,13 +2,19 @@
   "domain": "heat_habits",
   "name": "Heat Habits",
   "after_dependencies": [
+    "frontend",
     "logbook",
+    "panel_custom",
     "recorder"
   ],
   "codeowners": [
     "@olig89"
   ],
   "config_flow": true,
+  "dependencies": [
+    "http",
+    "websocket_api"
+  ],
   "documentation": "https://github.com/olig89/heat-habits",
   "integration_type": "hub",
   "iot_class": "calculated",

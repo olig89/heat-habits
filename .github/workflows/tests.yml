@@ -31,6 +31,8 @@ jobs:
         run: python -c "import custom_components.heat_habits.core"
       - name: core tests
         run: python -m pytest -q -W ignore::pytest.PytestConfigWarning tests/core
+      - name: sidebar page JavaScript parses
+        run: node --check custom_components/heat_habits/www/heat-habits-panel.js
       - name: replay smoke run (synthetic cold snap, no Home Assistant)
         run: |
           python tools/replay.py tests/fixtures/snapshot_cold_snap --report too_cold:2026-11-19T00:00:2026-11-22T00:00 --out "$RUNNER_TEMP/replay"
