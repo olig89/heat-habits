@@ -60,7 +60,8 @@ def conditions_at(t: datetime, *, room: RoomConfig, hub: HubConfig, history: Roo
         t_out=_at(history, hub.outdoor, t),
         sun_elevation=round(elevation, 2),
         sun_azimuth=round(azimuth, 2),
-        sun_on_facade=round(sun_on_facade(elevation, azimuth, room.facade, cloud), 4),
+        # No cloud cover known: no sun (a clear sky is never assumed; same rule as blend.sun_at).
+        sun_on_facade=0.0 if cloud is None else round(sun_on_facade(elevation, azimuth, room.facade, cloud), 4),
         cloud=cloud,
         cover_open=cover_open_at(t, room, history),
         humidity=_at(history, room.humidity, t),

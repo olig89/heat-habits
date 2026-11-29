@@ -151,3 +151,16 @@ def test_little_data_keeps_the_prior():
     prior = {e: SensorBias(entity_id=e, steady=0.7, relative_to="consensus", samples=500) for e in sources(r)}
     b = learn_biases(r, HUB, h, now=START + timedelta(minutes=45), prior=prior)
     assert b == prior
+
+
+def test_no_cloud_data_means_no_sun_bias_and_no_sun_weighting():
+    # HH-16: the same sun-struck sensor, but no weather entity: sun is not assumed.
+    from dataclasses import replace
+    offsets = {CLIMATE: lambda t: 0.3, AIR: lambda t: 1.5 * sun(t), PURIFIER: lambda t: 2.0}
+    h = history(offsets=offsets, valve=lambda t: 1.0 if t.astimezone(START.tzinfo).hour < 6 else 0.0)
+    hub = replace(HUB, weather=None)
+    r = room()
+    noon = START + timedelta(days=3, hours=12, minutes=15)
+    assert sun_at(noon, r, hub, h) == 0.0 and sun_at(noon, r, HUB, h) > 0.7
+    b = learn_biases(r, hub, h, now=h.end)
+    assert all(x.sun == 0.0 for x in b.values())

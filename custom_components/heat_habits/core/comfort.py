@@ -13,7 +13,8 @@ humidity term``. MRT is estimated from fixed physics priors (design §2):
   counts more: bare feet).
 - **Radiators**: a small hot surface, ``duty_24h × RADIATOR_FULL`` above air.
 - **Sun through the glass** (role 1, sun on people): ``SUN_MRT_FULL ×
-  sun_on_facade × cover_open × glass factor``.
+  sun_on_facade × cover_open × glass factor``. Without cloud cover (no
+  weather entity) ``sun_on_facade`` is 0 and a ``sun_ignored`` note says so.
 - **Humidity**: a fixed small coefficient, only with an RH sensor.
 """
 
@@ -84,6 +85,7 @@ def feels_like(conditions: Conditions, room: RoomConfig) -> FeelsLike | None:
     sun = SUN_MRT_FULL * conditions.sun_on_facade * cover * SUN_GLASS[room.glass]
     if sun > 0:
         parts.append(("sun", "sun through the windows feels {}", sun))
+    sun_unknown = room.facade is not None and conditions.cloud is None and conditions.sun_elevation > 0
 
     mrt_delta = sum(d for _, _, d in parts)
     radiant = 0.5 * mrt_delta
@@ -96,6 +98,9 @@ def feels_like(conditions: Conditions, room: RoomConfig) -> FeelsLike | None:
                for code, text, d in parts]
     if scale < 1.0:
         reasons.append(Reason(code="clamp", text=f"radiant correction limited to {RADIANT_CLAMP} K"))
+    if sun_unknown:
+        reasons.append(Reason(code="sun_ignored",
+                              text="sun is left out: no weather entity with cloud cover"))
 
     humid = 0.0
     if conditions.humidity is not None:
