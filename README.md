@@ -14,7 +14,7 @@
 
 Learns how warm each room should feel from the changes you make, and suggests the setpoint that gets it there, with the reasons in plain words. It's built for slow heating like underfloor heating on screed, where a thermostat set by feel is always a few hours behind.
 
-**Version 0.1 only suggests.** It watches, learns and explains; it never changes a thermostat. Letting a room set its own thermostat comes in a later version, room by room, once its suggestions match what you would have set.
+**It suggests until you say otherwise.** Every room starts in Suggest: it watches, learns and explains, and changes nothing. From version 0.2 a room can drive its own thermostat (**Auto**), planned ahead so a slow floor is warm on time. Auto is off until you turn it on, room by room.
 
 ## What it does
 
@@ -26,16 +26,33 @@ For each room you add:
 - **Time to temperature** and **heat-up rate:** how long the room takes to warm, learned from its own history.
 - **Heating effect:** whether turning the room's heating on actually warms it (works / weak / no effect / not known yet). Handy for finding a valve that does nothing.
 - **Agreement:** how often the suggestion matched what you then set by hand.
-- **Mode:** Off or Suggest.
+- **Mode:** Off, Suggest or Auto (see below).
 - **Too cold / Just right / Too warm** buttons, for when a room feels wrong but you don't want to touch the thermostat. A report counts like a change you made.
 - **Reset learning.**
 
 It learns from changes made at the wall or in the app; changes made by automations aren't lessons. At set-up it reads the history Home Assistant already has, so it doesn't start blank, and from then on it keeps 90 days of its own.
 
+## Auto
+
+In Auto, Heat Habits sets the room's thermostat itself:
+
+- **It plans ahead.** Every hour, and whenever something changes, it plans the next 12 hours from what it has learnt: when to start warming so the room feels right on time (a screed floor takes hours), and when to ease off so it doesn't overshoot. The room page shows the plan.
+- **It's calm.** At most half a degree per change, one change per 15 minutes and eight a day, always within your lowest and highest setpoint. It never invents a schedule: with nothing learnt, it leaves the thermostat alone.
+- **You win.** Change the thermostat (at the wall or in any app) and Auto holds off for at least two hours and until its next planned change, and learns from you.
+- **Other automations win too.** If an automation or another integration sets the thermostat, Auto leaves that room alone and doesn't learn from it.
+- **Pause it.** The **Pause Auto** switch stops all writes. **Pause Auto while…** (under Configure) pauses it whenever an entity is in a state you choose, for example an away mode that isn't home. Rooms resume 15 minutes after it stops.
+
+A room can go to Auto once its suggestions have matched what you set (80 % of at least 10 changes in 14 days), or straight away if you choose to on the room's page.
+
+### Works with
+
+- **[Away Assistant](https://github.com/olig89/away-assistant)** handles "we're away": point **Pause Auto while…** at its mode, and Heat Habits keeps out of its way while you're out and picks up again when you're back.
+- **[Watt Window](https://github.com/olig89/watt-window)** finds the cheap hours. Choose its advice as **Price advice** and Auto never raises a setpoint during a hold back, nor lowers one during a boost, so it doesn't undo what your heat pump is doing. Planning around the coming cheap hours comes in a later version.
+
 ## What it never does
 
-- Change a thermostat, in this version.
-- Touch your heat pump or boiler. If you use [Watt Window](https://github.com/olig89/watt-window) for cheap-hour advice, Heat Habits can read it; acting on it comes later.
+- Change a thermostat in a room that isn't in Auto.
+- Touch your heat pump or boiler. It only ever sets room thermostats.
 - Send anything anywhere, except your home's approximate location to Open-Meteo for sunshine, which you can turn off.
 
 ## What it needs
@@ -58,7 +75,7 @@ Each room becomes a device, "*Area* Heat Habits", with the entities above, so th
 
 Heat Habits adds a page to the sidebar.
 
-- **Rooms** (everyone): grouped by floor, in the order you gave floors and areas under **Settings › Areas**, a short card per room with the area's icon, what it feels like and the suggested setpoint. An orange arrow up means the suggestion is warmer than the thermostat is set now, a blue arrow down cooler. Under it, "The room feels: **Too cold** / **Too warm**". Tap a room for the rest: why that setpoint, the parts of its feels-like, its thermometers with their biases and weights, its heating (time to temperature, heat-up rate, whether it works), how often the suggestion matched what you set, its mode, and the last lessons and reports with who and when ("Alex · Sun 19:20 · too cold"; a change at the wall reads "At the thermostat"). Administrators also get **Room settings** there, which opens that room's settings and comes back.
+- **Rooms** (everyone): grouped by floor, in the order you gave floors and areas under **Settings › Areas**, a short card per room with the area's icon, what it feels like and the suggested setpoint. An orange arrow up means the suggestion is warmer than the thermostat is set now, a blue arrow down cooler. Under it, "The room feels: **Too cold** / **Too warm**". Tap a room for the rest: why that setpoint, the parts of its feels-like, its thermometers with their biases and weights, its heating (time to temperature, heat-up rate, whether it works), how often the suggestion matched what you set, its mode, and the last lessons and reports with who and when ("Alex · Sun 19:20 · too cold"; a change at the wall reads "At the thermostat"). Administrators also get **Room settings** there, which opens that room's settings and comes back. Rooms in Auto show an **Auto** badge and their next planned change. Each room has a day graph: the last 24 hours (temperature, feels like, setpoint) and the plan for the next 12, with the comfort band shaded. A room that loses heat clearly faster than similar rooms gets a warning icon, and its page says by how much.
 - **Settings** (administrators only): the house's sensors (outdoor, weather, flow temperature, price advice), sunshine from Open-Meteo on or off, the lowest and highest setpoint and the step; and adding, changing or removing rooms with every room setting. These are the same settings as on the Heat Habits entry under **Settings › Devices & services**: change them in either place.
 
 ## Telling it how a room feels
