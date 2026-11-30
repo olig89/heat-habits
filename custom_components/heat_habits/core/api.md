@@ -219,6 +219,8 @@ def readings_at(t: datetime, room: RoomConfig, history: RoomHistory, *,
     source_series(room, history) when the caller has it."""
 
 def reference(room) -> str | None; def source_series(room, history) -> dict[str, Series]
+def find_duplicates(room, history, *, now, series=None) -> dict[str, str]   # {thermostat: named sensor} (HH-45)
+def effective_sources(room, biases) -> tuple[str, ...]                     # sources less a duplicate
 def sun_at(t, room, hub, history) -> float; def cloud_at(t, hub, history) -> float | None
 
 def learn_biases(room: RoomConfig, hub: HubConfig, history: RoomHistory, *, now: datetime,
@@ -233,6 +235,16 @@ def blend(readings: Mapping[str, float | None], biases: Mapping[str, SensorBias]
     -> 0 while it is in sun). expected_temp (thermal.predict, when the caller has one) helps
     one-sensor rooms. BlendResult.thermostat_sensor_bias = thermostat reading - t_room."""
 ```
+
+Duplicates (HH-45): when the thermostat's `current_temperature` is the same physical sensor as
+one of the room's named sensors (15-min means within 0.05 K for ≥ 95 % of aligned samples, and
+≥ 90 % of the named sensor's changes, at least 8, made by the thermostat within 60 s to the
+same value), `learn_biases` marks the thermostat `SensorBias(relative_to="duplicate",
+same_as=<sensor>)`: the named sensor is kept, the copy is shown with weight 0 ("same sensor as
+…: counted once") and the remaining sources follow the usual 1 / 2 (reference) / 3+ rules.
+`thermostat_sensor_bias` still comes from the thermostat's reading. A refit that moves the
+thermostat sensor bias by more than 0.2 K re-freezes the frozen default (lessons keep their
+recorded feels-like), so a room with no lessons keeps suggesting its setpoint.
 
 ### `core/conditions.py` (HH-04), lane A internal
 

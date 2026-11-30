@@ -417,8 +417,9 @@ class SensorBias(_Serial):
     entity_id: str
     steady: float = 0.0      # K: reading - room, all the time
     sun: float = 0.0         # K at full sun on the façade, beyond what the room really gains
-    relative_to: str = "none"  # "consensus" (3+ sources), "reference" (2), "none" (1)
+    relative_to: str = "none"  # "consensus" (3+ sources), "reference" (2), "none" (1), "duplicate" (HH-45)
     samples: int = 0
+    same_as: str | None = None   # "duplicate": the named sensor this one is the same physical sensor as (HH-45)
 
 
 @_frozen

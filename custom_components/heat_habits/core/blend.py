@@ -14,11 +14,18 @@ floor reading) and the room's other temperature sensors. Sun here is role 3
 - **Blend**: weighted median of the corrected sources (corrections clamped
   to ±2 K); a source's weight drops towards 0 as its expected sun excess
   approaches ``SUN_WEIGHT_K``.
+- **Duplicates** (HH-45): many thermostats (KNX, for one) expose their reading
+  twice, as the climate's ``current_temperature`` and as a sensor entity. Two
+  copies of one sensor would outvote an independent one 2:1, so a named sensor
+  found to be the thermostat's own (``find_duplicates``) is kept and the
+  thermostat's copy drops out of the blend (``SensorBias.relative_to ==
+  "duplicate"``). The thermostat's reading still gives ``thermostat_sensor_bias``.
 """
 
 from __future__ import annotations
 
 import statistics
+from bisect import bisect_left
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 
@@ -46,6 +53,12 @@ SUN_BIAS_MIN = 0.2                   # K at full sun; smaller slopes are noise
 SUN_BIAS_MAX = 4.0
 HEATING_OFF = 0.1                    # duty at or below this counts as heating off
 EXPECTED_WEIGHT = 0.5                # weight of the thermal model's expectation in a one-sensor room
+DUP_TOL = 0.05                       # K: two readings this close are "the same"
+DUP_SHARE = 0.95                     # share of aligned 15-min means that must be the same
+DUP_MIN_BUCKETS = 24                 # 6 h of aligned 15-min means at least
+DUP_MIN_CHANGES = 8                  # the named sensor's own changes needed to judge
+DUP_CHANGE_SHARE = 0.9               # share of them the thermostat makes at the same moment
+DUP_SAME_TIME = timedelta(seconds=60)
 
 
 def sources(room: RoomConfig) -> tuple[str, ...]:
@@ -64,6 +77,67 @@ def reference(room: RoomConfig) -> str | None:
         return room.reference_sensor
     others = [e for e in ids if e != room.climate]
     return others[0] if others else (ids[0] if ids else None)
+
+
+def effective_sources(room: RoomConfig, biases: Mapping[str, SensorBias]) -> tuple[str, ...]:
+    """The sources that count in the blend: ``sources(room)`` less any duplicate (HH-45)."""
+    return tuple(e for e in sources(room) if not _is_duplicate(biases.get(e)))
+
+
+def _is_duplicate(b: SensorBias | None) -> bool:
+    return b is not None and b.relative_to == "duplicate"
+
+
+def _reference_among(room: RoomConfig, ids: Sequence[str]) -> str | None:
+    if room.reference_sensor in ids:
+        return room.reference_sensor
+    others = [e for e in ids if e != room.climate]
+    return others[0] if others else (ids[0] if ids else None)
+
+
+def find_duplicates(room: RoomConfig, history: RoomHistory, *, now: datetime,
+                    series: Mapping[str, Series] | None = None) -> dict[str, str]:
+    """``{thermostat: named sensor}`` when the thermostat's own reading is the same physical sensor
+    as one of the room's named sensors: their 15-min means agree within DUP_TOL for at least
+    DUP_SHARE of the aligned samples in the window before ``now``, and the named sensor's changes
+    come from the thermostat at the same moment (within DUP_SAME_TIME, to the same value) for at
+    least DUP_CHANGE_SHARE of them. Near-identical independent sensors change at their own times."""
+    if room.thermostat_sensor is ThermostatSensor.FLOOR:
+        return {}
+    src = series if series is not None else source_series(room, history)
+    th = src.get(room.climate)
+    if th is None or not th.points:
+        return {}
+    end = align(now, QUARTER)
+    start = align(max(history.start, now - BIAS_WINDOW), QUARTER)
+    if start < history.start:
+        start += QUARTER
+    th_means = resample(th, start, end, QUARTER, how="mean")
+    th_points = [(t, v) for t, v in th.points if v is not None]
+    for e in room.temperature_sources:
+        s = src.get(e)
+        if e == room.climate or s is None:
+            continue
+        pairs = [(a, b) for (_, a), (_, b) in zip(th_means, resample(s, start, end, QUARTER, how="mean"),
+                                                  strict=True) if a is not None and b is not None]
+        if len(pairs) < DUP_MIN_BUCKETS:
+            continue
+        if sum(abs(a - b) <= DUP_TOL for a, b in pairs) < DUP_SHARE * len(pairs):
+            continue
+        changes = [(t, v) for t, v in s.points[1:] if v is not None and start <= t < end]
+        if len(changes) < DUP_MIN_CHANGES:
+            continue
+        hits = 0
+        for t, v in changes:
+            i = bisect_left(th_points, t - DUP_SAME_TIME, key=lambda p: p[0])
+            while i < len(th_points) and th_points[i][0] <= t + DUP_SAME_TIME:
+                if abs(th_points[i][1] - v) <= DUP_TOL:
+                    hits += 1
+                    break
+                i += 1
+        if hits >= DUP_CHANGE_SHARE * len(changes):
+            return {room.climate: e}
+    return {}
 
 
 def source_series(room: RoomConfig, history: RoomHistory) -> dict[str, Series]:
@@ -123,16 +197,18 @@ def learn_biases(room: RoomConfig, hub: HubConfig, history: RoomHistory, *, now:
     only the part the other sources don't see. A source with too little data
     keeps its ``prior`` (or no bias).
     """
-    ids = sources(room)
     prior = prior or {}
+    src = source_series(room, history)
+    dups = find_duplicates(room, history, now=now, series=src)
+    marked = {d: SensorBias(entity_id=d, relative_to="duplicate", same_as=kept) for d, kept in dups.items()}
+    ids = tuple(e for e in sources(room) if e not in dups)  # the thermostat's copy of a named sensor counts once
     if len(ids) < 2:
-        return {e: SensorBias(entity_id=e, relative_to="none") for e in ids}
+        return {e: SensorBias(entity_id=e, relative_to="none") for e in ids} | marked
 
     end = align(now, QUARTER)
     start = align(max(history.start, now - BIAS_WINDOW), QUARTER)
     if start < history.start:
         start += QUARTER
-    src = source_series(room, history)
     cols = {e: resample(src[e], start, end, QUARTER, how="mean") for e in ids}
     heat = resample(heating_series(room, history), start, end, QUARTER, how="duty")
     buckets = []
@@ -145,7 +221,7 @@ def learn_biases(room: RoomConfig, hub: HubConfig, history: RoomHistory, *, now:
         steady, counts = _consensus_biases(ids, buckets)
         relative = "consensus"
     else:
-        ref = reference(room)
+        ref = _reference_among(room, ids)
         other = next(e for e in ids if e != ref)
         diffs = [row[other] - row[ref] for row, s, _ in buckets
                  if other in row and ref in row and s < SUN_MIN]
@@ -153,11 +229,11 @@ def learn_biases(room: RoomConfig, hub: HubConfig, history: RoomHistory, *, now:
         counts = {ref: len(diffs), other: len(diffs)}
         relative = "reference"
 
-    sun = _sun_biases(ids, buckets, steady, reference(room) if relative == "reference" else None)
+    sun = _sun_biases(ids, buckets, steady, _reference_among(room, ids) if relative == "reference" else None)
 
-    out: dict[str, SensorBias] = {}
+    out: dict[str, SensorBias] = dict(marked)
     for e in ids:
-        if counts.get(e, 0) < MIN_BUCKETS and e in prior:
+        if counts.get(e, 0) < MIN_BUCKETS and e in prior and not _is_duplicate(prior[e]):
             out[e] = prior[e]
             continue
         n = counts.get(e, 0)
@@ -249,13 +325,19 @@ def blend(readings: Mapping[str, float | None], biases: Mapping[str, SensorBias]
     model's expectation) is mixed in when only one source is known.
     ``thermostat_sensor_bias`` = thermostat reading - room temperature.
     """
-    ids = sources(room)
+    ids = effective_sources(room, biases)
+    ref = _reference_among(room, ids)
+    copies = {b.same_as: d for d, b in biases.items() if _is_duplicate(b) and b.same_as}
     s = min(max(sun_on_facade, 0.0), 1.0)
     out: list[SourceReading] = []
     corrected: list[tuple[float, float]] = []
-    for e in ids:
+    for e in sources(room):
         x = readings.get(e)
         b = biases.get(e) or SensorBias(entity_id=e)
+        if _is_duplicate(b):  # the thermostat's copy of a named sensor: shown, not counted
+            out.append(SourceReading(entity_id=e, reading=x, bias=0.0, weight=0.0,
+                                     reason=f"same sensor as {_name(b.same_as or '')}: counted once"))
+            continue
         excess = b.sun * s
         corr = min(max(b.steady + excess, -MAX_CORRECTION), MAX_CORRECTION)
         weight = min(max(1.0 - excess / SUN_WEIGHT_K, 0.0), 1.0)
@@ -263,8 +345,12 @@ def blend(readings: Mapping[str, float | None], biases: Mapping[str, SensorBias]
             out.append(SourceReading(entity_id=e, reading=None, bias=round(corr, 3), weight=0.0,
                                      reason="unavailable"))
             continue
+        why = _source_reason(e, b, excess, weight, ref)
+        if e in copies:
+            why = "same sensor as the thermostat" + ("" if why in ("agrees with the others", "the only sensor")
+                                                     else f"; {why}")
         out.append(SourceReading(entity_id=e, reading=x, bias=round(corr, 3), weight=round(weight, 3),
-                                 reason=_source_reason(e, b, excess, weight, room)))
+                                 reason=why))
         corrected.append((x - corr, weight))
 
     reasons: list[Reason] = []
@@ -287,7 +373,6 @@ def blend(readings: Mapping[str, float | None], biases: Mapping[str, SensorBias]
     if len(ids) >= 3:
         reasons.insert(0, Reason(code="sources", text=f"{len(ids)} sensors, biases learnt against their consensus"))
     elif len(ids) == 2:
-        ref = reference(room)
         reasons.insert(0, Reason(code="sources",
                                  text=f"2 sensors: only their difference is known, anchored on {_name(ref)}"))
     elif ids:
@@ -302,13 +387,13 @@ def blend(readings: Mapping[str, float | None], biases: Mapping[str, SensorBias]
                        thermostat_sensor_bias=round(bias, 3), reasons=tuple(reasons))
 
 
-def _source_reason(e: str, b: SensorBias, excess: float, weight: float, room: RoomConfig) -> str:
+def _source_reason(e: str, b: SensorBias, excess: float, weight: float, ref: str | None) -> str:
     parts = []
-    if b.relative_to == "reference" and e == reference(room):
+    if b.relative_to == "reference" and e == ref:
         parts.append("the reference")
     if abs(b.steady) >= 0.2:
         side = "high" if b.steady > 0 else "low"
-        against = f" against {_name(reference(room))}" if b.relative_to == "reference" else ""
+        against = f" against {_name(ref or '')}" if b.relative_to == "reference" else ""
         parts.append(f"reads {abs(b.steady):.1f} K {side} all the time{against}")
     if excess >= 0.1:
         parts.append(f"in sun: reads {excess:.1f} K high, weight {weight:.1f}")

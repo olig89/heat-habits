@@ -29,7 +29,7 @@ from typing import Any
 from .auto import MODES, REPLAN_AGE, WRITE_SPACING, AutoState, Decision, Hold, WriteRecord, choose, is_echo
 from .auto import LOW_WEIGHT, plan_hold_end, take_changes, writes_today
 from .auto import MAX_WRITES_PER_DAY as _MAX_WRITES
-from .blend import blend, learn_biases, readings_at, source_series, sources, sun_at
+from .blend import blend, effective_sources, learn_biases, readings_at, source_series, sources, sun_at
 from .comfort import feels_like
 from .conditions import conditions_at
 from .forecast import outdoor_path
@@ -79,6 +79,7 @@ SUGGESTION_KEEP = timedelta(days=15)
 THERMAL_WINDOW = timedelta(days=90)
 DEFAULT_LOOKBACK = 14            # days searched back for each slot's setpoint (frozen default)
 EXPECTED_WINDOW = timedelta(hours=4)
+REFREEZE_BIAS = 0.2              # K change in the thermostat sensor bias at a refit that re-freezes the default
 IDLE_DUTY = 0.05                 # heating duty over the last hour at or below this counts as idle
 SUN_SENSOR_NOTE = 0.5            # K at full sun: the only sensor is "often in sun"
 _EFFECTIVE = (HeatingEffect.WORKS, HeatingEffect.WEAK)
@@ -446,7 +447,7 @@ class RoomEngine:
     def _expected(self, view: _View, now: datetime) -> float | None:
         """The heat-up model's expectation for a one-sensor room (blend's ``expected_temp``)."""
         fit = self._fit
-        if len(sources(self._room)) != 1 or fit is None or not fit.reliable:
+        if len(effective_sources(self._room, self._biases)) != 1 or fit is None or not fit.reliable:
             return None
         rows = self._rows(view, now - EXPECTED_WINDOW, now)
         start = next((r.t_room for r in rows if r.t_room is not None), None)
@@ -456,7 +457,7 @@ class RoomEngine:
 
     def _notes(self) -> tuple[Reason, ...]:
         notes = []
-        ids = sources(self._room)
+        ids = effective_sources(self._room, self._biases)
         if len(ids) == 1 and (b := self._biases.get(ids[0])) and b.sun >= SUN_SENSOR_NOTE:
             notes.append(Reason(code="sensor_in_sun", text="the only sensor is often in the sun: "
                                                            "another sensor in the room would help"))
@@ -556,7 +557,17 @@ class RoomEngine:
         """Refit sensor biases, the thermal model and preferences from history before ``now``.
         On a new engine this is the bootstrap: call it, then ``hourly_step``."""
         view = _View(self._room, history)
+        probe = now - timedelta(minutes=1)
+        before = self._blend(view, probe).thermostat_sensor_bias if self._biases else None
         self._biases = learn_biases(self._room, self._hub, history, now=now, prior=self._biases)
+        # A material change in how the room is measured (e.g. a duplicate sensor no longer counted
+        # twice, HH-45) changes the thermostat sensor bias. The frozen default stored the old one,
+        # so with no lessons the suggestion would jump: re-freeze it with the new biases, so it
+        # stays at the current setpoint. Lessons keep their recorded feels-like.
+        after = self._blend(view, probe).thermostat_sensor_bias
+        if before is not None and abs(after - before) > REFREEZE_BIAS and self._default is not None:
+            self._default = None
+            self._dirty = True
         rows = self._rows(view, now - THERMAL_WINDOW, now)
         self._fit = fit_thermal(rows, heating_type=self._room.heating_type, now=now, prior=self._fit)
         if self._default is None:
