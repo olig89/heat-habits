@@ -423,6 +423,7 @@ async def test_any_error_counts_and_the_write_is_logged_first(
     assert runtime.store.room(ROOM)["write_failures"] == 1
     (record,) = runtime.engines[ROOM].write_log
     assert record.time == real and record.value == 20.5  # kept: spacing and the cap count it
+    assert record.confirmed is False  # its echo is recognised for 30 min (HH-43)
 
 
 async def test_a_hung_call_times_out_and_the_read_back_decides(

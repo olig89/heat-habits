@@ -256,9 +256,10 @@ class AutoWriter:
         value = float(decision.setpoint)
         context = Context(parent_id=AUTO_PARENT_ID)
         # Logged before the call: spacing, the daily cap and echo recognition hold even when the
-        # call times out after the device acted. (A record isn't removed after a definite failure
-        # either; that only makes spacing and the cap stricter. Removing needs a core API.)
-        rt.engines[room_id].record_write(now, value, context_id=context.id)
+        # call times out after the device acted. Unconfirmed (not read back yet), so the engine
+        # recognises its echo for 30 min, not 10, for slow thermostats (HH-43). A record isn't
+        # removed after a definite failure: that only makes spacing and the cap stricter.
+        rt.engines[room_id].record_write(now, value, context_id=context.id, confirmed=False)
         rt.store.room(room_id)["engine"] = rt.engines[room_id].to_dict()
         self._interfered.discard(room_id)
         try:
