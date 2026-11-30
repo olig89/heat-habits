@@ -449,6 +449,7 @@ class HeatHabitsPanel extends HTMLElement {
   }
 
   _modeSelect(room) {
+    if (!this._admin) return `<span class="pill mode-${esc(room.mode)}" title="${esc(MODE_HELP[room.mode] || "")}">${esc(MODE_LABEL[room.mode] || room.mode)}</span>`;
     return `<select class="pill mode-${esc(room.mode)}" data-action="mode" data-room="${esc(room.id)}" title="${esc(MODE_HELP[room.mode] || "")}" aria-label="Mode for ${esc(room.name)}">
       ${Object.entries(MODE_LABEL).map(([k, v]) => `<option value="${k}" ${k === room.mode ? "selected" : ""}>${v}</option>`).join("")}
     </select>`;
@@ -548,7 +549,7 @@ class HeatHabitsPanel extends HTMLElement {
     const fit = det?.data?.fit;
     return `${back}
       ${room.auto?.stopped ? `<div class="card warn"><b>Auto stopped setting this thermostat</b> after three writes didn't work (${esc(room.auto.stopped_why || "")}).
-        ${room.auto.retrying ? `<div class="meta">Trying again with the next write…</div>` : `<div class="row"><button class="btn small" data-action="retry" data-room="${esc(room.id)}">Try again</button></div>`}</div>` : ""}
+        ${room.auto.retrying ? `<div class="meta">Trying again with the next write…</div>` : this._admin ? `<div class="row"><button class="btn small" data-action="retry" data-room="${esc(room.id)}">Try again</button></div>` : `<div class="meta">An administrator can try again from this page.</div>`}</div>` : ""}
       ${room.mode === "auto" && room.auto?.skip && !room.auto?.stopped ? `<div class="meta">Last write held back: ${esc(SKIP_TEXT[room.auto.skip.why] || room.auto.skip.why)}.</div>` : ""}
       <div class="card">${head}
         ${this._figures(room, s)}

@@ -242,9 +242,11 @@ async def test_pause_while_and_its_resume_grace(
     await hass.async_block_till_done()
     assert runtime.writer.paused(T0 + timedelta(minutes=10))
     assert runtime.writer.resume_at == T0 + timedelta(minutes=1) + RESUME_GRACE
+    freezer.move_to(T0 + timedelta(minutes=10))
     await runtime.writer.async_act(ROOM, write(), T0 + timedelta(minutes=10))
     assert thermostat.calls == []
     after = runtime.writer.resume_at + timedelta(seconds=1)
+    freezer.move_to(after)
     await runtime.writer.async_act(ROOM, write(now=after), after)
     assert len(thermostat.calls) == 1
 
@@ -260,16 +262,20 @@ async def test_three_failures_stop_writes_and_raise_an_issue_cleared_by_try_agai
     thermostat.behaviour = "error"
     t = T0
     for k in range(3):
+        freezer.move_to(t)
         await runtime.writer.async_act(ROOM, write(now=t), t)
         assert runtime.store.room(ROOM)["write_failures"] == k + 1
         t += timedelta(minutes=16)
     assert issues.async_get_issue(DOMAIN, issue_id(ROOM)) is not None
     assert runtime.store.room(ROOM)["writes_stopped"]
     # Stopped: no more attempts.
+    freezer.move_to(t)
     await runtime.writer.async_act(ROOM, write(now=t), t)
     assert len(thermostat.calls) == 3 and runtime.writer.skips[ROOM][1] == "stopped"
 
     # "Try again" that fails again: still stopped, issue stays.
+    t += timedelta(minutes=16)
+    freezer.move_to(t)
     with patch.object(runtime.engines[ROOM], "decide", return_value=write(now=t)):
         await runtime.writer.async_retry(ROOM)
     assert len(thermostat.calls) == 4 and runtime.store.room(ROOM)["writes_stopped"]
@@ -304,6 +310,7 @@ async def test_reconfiguring_the_room_clears_a_stop(
     thermostat.behaviour = "error"
     t = T0
     for _ in range(3):
+        freezer.move_to(t)
         await runtime.writer.async_act(ROOM, write(now=t), t)
         t += timedelta(minutes=16)
     assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id(ROOM)) is not None
@@ -327,6 +334,7 @@ async def test_unload_writes_nothing(hass: HomeAssistant, freezer: FrozenDateTim
     assert await hass.config_entries.async_unload(runtime.entry.entry_id)
     await hass.async_block_till_done()
     calls = len(thermostat.calls)
+    freezer.move_to(T0 + timedelta(minutes=20))
     await runtime.writer.async_act(ROOM, write(now=T0 + timedelta(minutes=20)), T0 + timedelta(minutes=20))
     assert runtime.writer.skips[ROOM][1] == "unloaded"
     set_thermostat(hass, 21.0)  # a thermostat change after unload starts nothing
@@ -342,6 +350,7 @@ async def test_remove_deletes_issues_and_writes_nothing(
     thermostat.behaviour = "error"
     t = T0
     for _ in range(3):
+        freezer.move_to(t)
         await runtime.writer.async_act(ROOM, write(now=t), t)
         t += timedelta(minutes=16)
     calls = len(thermostat.calls)
@@ -391,3 +400,196 @@ async def test_unknown_stored_mode_reads_as_suggest(hass: HomeAssistant, freezer
     runtime = await _setup(hass, freezer, auto=False)
     runtime.store.room(ROOM)["mode"] = "turbo"  # e.g. written by a newer version
     assert runtime.mode(ROOM) == "suggest"
+
+
+
+# --- HH-42: the safety audit's fixes ------------------------------------------------------------
+
+
+async def test_any_error_counts_and_the_write_is_logged_first(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, thermostat: Thermostat
+) -> None:
+    """1, 6: a non-HA error from the call counts as a failure; the write was logged before the
+    call, at the real time (not the decision's)."""
+    runtime = await _setup(hass, freezer)
+
+    async def broken(call: ServiceCall) -> None:
+        raise RuntimeError("integration bug")
+
+    hass.services.async_register("climate", "set_temperature", broken)
+    real = T0 + timedelta(seconds=3)
+    freezer.move_to(real)
+    await runtime.writer.async_act(ROOM, write(now=T0), T0)  # an hourly decision truncated to T0
+    assert runtime.store.room(ROOM)["write_failures"] == 1
+    (record,) = runtime.engines[ROOM].write_log
+    assert record.time == real and record.value == 20.5  # kept: spacing and the cap count it
+    assert record.confirmed is False  # its echo is recognised for 30 min (HH-43)
+
+
+async def test_a_hung_call_times_out_and_the_read_back_decides(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, thermostat: Thermostat
+) -> None:
+    """1: a call that doesn't answer in time (``asyncio.timeout`` raises TimeoutError) isn't a
+    definite failure: the device may still act, so the read-back decides."""
+    runtime = await _setup(hass, freezer)
+
+    async def slow(call: ServiceCall) -> None:
+        state = hass.states.get(CLIMATE)
+        hass.states.async_set(CLIMATE, "heat", {**state.attributes, "temperature": 20.5}, context=call.context)
+        raise TimeoutError  # what asyncio.timeout(WRITE_TIMEOUT) raises around a hung call
+
+    hass.services.async_register("climate", "set_temperature", slow)
+    await runtime.writer.async_act(ROOM, write(), T0)
+    assert not runtime.store.room(ROOM).get("write_failures")
+    assert len(runtime.engines[ROOM].write_log) == 1
+    await _later(hass, freezer, T0 + timedelta(seconds=READBACK_DELAY + 1))
+    assert not runtime.store.room(ROOM).get("write_failures")  # the device did act
+
+
+async def test_one_room_failing_to_act_doesnt_stop_its_checks(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, thermostat: Thermostat
+) -> None:
+    """1: an error while acting is caught per room; its next check is still scheduled."""
+    runtime = await _setup(hass, freezer)
+    with patch.object(runtime.engines[ROOM], "decide", return_value=write()), \
+            patch.object(runtime.writer, "async_act", side_effect=RuntimeError("boom")):
+        await runtime.async_decide(T0, [ROOM])
+    assert ROOM in runtime._checks
+
+
+@pytest.mark.parametrize("state", [None, "unavailable", "unknown"])
+async def test_pause_while_fails_closed(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, thermostat: Thermostat, state: str | None
+) -> None:
+    """2: with a pause entity set, a missing / unavailable / unknown state pauses; only a known,
+    non-matching state resumes (after the grace)."""
+    if state is not None:
+        hass.states.async_set("select.away_mode", state)
+    runtime = await _setup(hass, freezer, _entry(pause_while_entity="select.away_mode", pause_while_states=["away"]))
+    assert runtime.writer.paused()
+    assert "can't say" in runtime.writer.pause_reason()
+    await runtime.writer.async_act(ROOM, write(), T0)
+    assert thermostat.calls == [] and runtime.writer.skips[ROOM][1] == "paused"
+    hass.states.async_set("select.away_mode", "unavailable")
+    await hass.async_block_till_done()
+    assert runtime.writer.resume_at is None  # unavailable -> unavailable/unknown: no resume
+    hass.states.async_set("select.away_mode", "home")
+    await hass.async_block_till_done()
+    assert runtime.writer.resume_at == T0 + RESUME_GRACE
+    assert runtime.writer.paused(T0 + timedelta(minutes=5))
+    assert not runtime.writer.paused(T0 + RESUME_GRACE + timedelta(seconds=1))
+
+
+@pytest.mark.parametrize(("advice", "value", "live", "written"), [
+    ("hold_back", 20.5, 20.0, False),   # no raise during a hold back
+    ("hold_back", 19.5, 20.0, True),
+    ("boost", 19.5, 20.0, False),       # no lowering during a boost
+    ("boost", 20.5, 20.0, True),
+    ("normal", 20.5, 20.0, True),
+])
+async def test_price_rule_at_write_time(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, thermostat: Thermostat,
+    advice: str, value: float, live: float, written: bool
+) -> None:
+    """3: the price advice is read again just before writing."""
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="Heat Habits", data={"outdoor": "sensor.test_outdoor", "price_advice": "sensor.advice"},
+        options={"clamp_min": 16.0, "clamp_max": 26.0, "step": 0.5, "open_meteo": False},
+        subentries_data=[ConfigSubentryData(
+            data={"room_id": ROOM, "name": "Study", "climate": CLIMATE}, subentry_type=SUBENTRY_ROOM,
+            title="Study", unique_id=ROOM)])
+    hass.states.async_set("sensor.advice", "normal")
+    runtime = await _setup(hass, freezer, entry)
+    hass.states.async_set("sensor.advice", advice.replace("_", " ").title())
+    await hass.async_block_till_done()
+    await runtime.writer.async_act(ROOM, write(value, live), T0)
+    assert (len(thermostat.calls) == 1) is written
+    if not written:
+        assert runtime.writer.skips[ROOM][1] == "price"
+
+
+async def test_a_price_change_decides_soon(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    """3: every room re-plans soon after the price advice changes."""
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="Heat Habits", data={"outdoor": "sensor.test_outdoor", "price_advice": "sensor.advice"},
+        options={"clamp_min": 16.0, "clamp_max": 26.0, "step": 0.5, "open_meteo": False},
+        subentries_data=[ConfigSubentryData(
+            data={"room_id": ROOM, "name": "Study", "climate": CLIMATE}, subentry_type=SUBENTRY_ROOM,
+            title="Study", unique_id=ROOM)])
+    hass.states.async_set("sensor.advice", "normal")
+    runtime = await _setup(hass, freezer, entry, auto=False)
+    hass.states.async_set("sensor.advice", "hold_back")
+    await hass.async_block_till_done()
+    assert ROOM in runtime._soon
+
+
+async def test_the_issue_comes_back_after_a_restart(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, thermostat: Thermostat
+) -> None:
+    """4: a repair issue doesn't survive a restart by itself; it's raised again while the room's
+    writes stay stopped."""
+    runtime = await _setup(hass, freezer)
+    thermostat.behaviour = "error"
+    t = T0
+    for _ in range(3):
+        freezer.move_to(t)
+        await runtime.writer.async_act(ROOM, write(now=t), t)
+        t += timedelta(minutes=16)
+    ir.async_delete_issue(hass, DOMAIN, issue_id(ROOM))  # what a restart does to it
+    assert await hass.config_entries.async_reload(runtime.entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id(ROOM)) is not None
+
+
+async def test_safety_state_is_saved_at_once(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, thermostat: Thermostat, hass_storage: dict[str, Any]
+) -> None:
+    """7: a pause change, a mode change and a write are saved at once (not after the debounce)."""
+    from custom_components.heat_habits.storage import storage_key
+
+    runtime = await _setup(hass, freezer)
+    key = storage_key(runtime.entry.entry_id)
+    assert hass_storage[key]["data"]["rooms"][ROOM]["mode"] == "auto"
+    await runtime.writer.async_set_pause(True)
+    assert hass_storage[key]["data"]["hub"]["pause_auto"] is True
+    await runtime.writer.async_set_pause(False)
+    await runtime.writer.async_act(ROOM, write(), T0)
+    assert hass_storage[key]["data"]["rooms"][ROOM]["engine"]["write_log"]
+
+
+async def test_someone_elses_change_is_no_write_failure(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, thermostat: Thermostat
+) -> None:
+    """8: a different setpoint at read-back isn't our failure when someone else changed it."""
+    runtime = await _setup(hass, freezer)
+    thermostat.behaviour = "ignore"
+    await runtime.writer.async_act(ROOM, write(), T0)
+    hass.states.async_set(CLIMATE, "heat", {**hass.states.get(CLIMATE).attributes, "temperature": 22.0},
+                          context=Context(user_id="person1"))
+    await _later(hass, freezer, T0 + timedelta(seconds=READBACK_DELAY + 1))
+    assert not runtime.store.room(ROOM).get("write_failures")
+
+
+async def test_try_again_lasts_one_decision(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, thermostat: Thermostat
+) -> None:
+    """9: the Try again flag is cleared after the next decision even when it writes nothing."""
+    runtime = await _setup(hass, freezer)
+    runtime.store.room(ROOM)["writes_stopped"] = {"why": "x", "config": "?"}
+    with patch.object(runtime.engines[ROOM], "decide",
+                      return_value=Decision(time=T0, action="none", assumed_setpoint=20.0)):
+        await runtime.writer.async_retry(ROOM)
+    assert "write_retry" not in runtime.store.room(ROOM)
+    await runtime.writer.async_act(ROOM, write(), T0)
+    assert thermostat.calls == [] and runtime.writer.skips[ROOM][1] == "stopped"
+
+
+async def test_pause_switch_id_comes_from_its_name(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    """10: the switch's entity id isn't hard-coded: the hub device's name and the switch's name make it."""
+    from homeassistant.helpers import entity_registry as er
+
+    runtime = await _setup(hass, freezer, auto=False)
+    entry = er.async_get(hass).async_get(
+        er.async_get(hass).async_get_entity_id("switch", DOMAIN, f"{runtime.entry.entry_id}_pause_auto"))
+    assert entry.entity_id == "switch.heat_habits_pause_auto"
+    assert entry.has_entity_name and entry.translation_key == "pause_auto"
