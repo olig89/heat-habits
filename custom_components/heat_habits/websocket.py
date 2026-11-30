@@ -291,17 +291,18 @@ def _num(v: float | None) -> str:
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/day_graph", vol.Required("room_id"): str})
-@callback
-def ws_day_graph(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
-    """The room's day graph: the last 24 h (room temperature and feels-like from Heat Habits' own
-    trace, the thermostat's setpoint from its history) and the next 12 h from the stored plan
-    (targets with the comfort band, predicted temperature, planned setpoints)."""
+@websocket_api.async_response
+async def ws_day_graph(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """The room's day graph: the last 24 h (room temperature and feels-like at every quarter hour,
+    computed from Heat Habits' stored history; the thermostat's setpoint from its history) and the
+    next 12 h from the stored plan (targets with the comfort band, predicted temperature, planned
+    setpoints)."""
     if (rt := _loaded_room(hass, connection, msg)) is None:
         return
     room_id = msg["room_id"]
     now = dt_util.utcnow()
     start = now - GRAPH_PAST
-    trace = [p for p in rt.store.room(room_id).get("trace", ()) if p[0] >= start.isoformat()]
+    past = await rt.async_past(room_id, now, GRAPH_PAST)
     plan = rt.engines[room_id].plan
     steps = []
     if plan is not None and now - plan.made_at <= GRAPH_PLAN_AGE:
@@ -313,8 +314,8 @@ def ws_day_graph(hass: HomeAssistant, connection: websocket_api.ActiveConnection
         "end": (now + GRAPH_AHEAD).isoformat(),
         "band": BAND,
         "past": {
-            "t_room": [[p[0], p[1]] for p in trace],
-            "feels_like": [[p[0], p[2]] for p in trace],
+            "t_room": [[t.isoformat(), v] for t, v, _ in past],
+            "feels_like": [[t.isoformat(), f] for t, _, f in past],
             "setpoint": [[t.isoformat(), v] for t, v in rt.setpoint_history(room_id, start)],
         },
         "plan": None if not steps else {
