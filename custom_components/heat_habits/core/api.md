@@ -477,7 +477,7 @@ rooms (all four heating types) in about 0.45 s with `thermal.simulate` (`test_pl
 #### `core/engine.py` Auto (HH-33), cross-lane (lane C's HH-36/37 call it)
 
 ```python
-class RoomEngine:                       # additions; STORAGE_VERSION 2 -> 3 with a migration
+class RoomEngine:                       # additions; optional keys within STORAGE_VERSION 2 (HH-43)
     def decide(self, now: datetime, history: RoomHistory, *, mode: str, paused: bool = False,
                price_now: str | None = None,
                limits: tuple[float | None, float | None, float | None] | None = None) -> Decision
@@ -492,8 +492,10 @@ class RoomEngine:                       # additions; STORAGE_VERSION 2 -> 3 with
         target_temp_step), and only when the plan's setpoint differs from the live one by at
         least half a step and isn't just the thermostat's rounding of our last write."""
 
-    def record_write(self, time: datetime, value: float, *, context_id: str | None = None) -> None
-        """The HA layer wrote `value` (after its own re-check). Goes into the write log and last write."""
+    def record_write(self, time: datetime, value: float, *, context_id: str | None = None,
+                     confirmed: bool = True) -> None
+        """The HA layer wrote `value` (after its own re-check). Goes into the write log and last write.
+        confirmed=False: not read back yet, so its echo is recognised for 30 min, not 10 (HH-43)."""
 
     @property
     def plan(self) -> Plan | None: ...           # the current plan (for the day graph)
@@ -529,9 +531,10 @@ class WriteRecord:                               # to_dict / from_dict; persiste
     context_id: str | None = None
 ```
 
-Persisted in `to_dict()` from version 3: `hold`, `last_write`, `write_log` (2 days), `plan`,
+Persisted in `to_dict()` (still version 2: optional keys, which v0.1.x ignores, so a downgrade
+keeps what was learnt; HH-43): `hold`, `last_write`, `write_log` (2 days), `plan`,
 plus `hold_seen` (changes up to here are handled) and `low_weight` (people's changes while the
-plan pre-heated or coasted: their lessons weigh 0.5). Version-2 state migrates with none of them.
+plan pre-heated or coasted: their lessons weigh 0.5). State without them loads with none of them.
 
 Implemented in HH-33 (`core/auto.py` holds the types and rules; `engine` re-exports
 `Decision`, `Hold`, `WriteRecord`):
@@ -543,6 +546,8 @@ Implemented in HH-33 (`core/auto.py` holds the types and rules; `engine` re-expo
 - Thermostat rounding: a change within max(step/2, 0.25 K) of a write, within 10 min after it,
   is our echo; the plan's value isn't written again while the thermostat shows its rounding.
 - A thermostat whose own step is coarser than 0.5 K is never written (the cap would overshoot).
+- A live setpoint outside the clamps or the thermostat's limits (e.g. an away mode's 15 °C with a
+  16 °C minimum) is left as it is: `none("out_of_range")`, no oversized step back in (HH-43).
 - No writes in a weak slot (HH-35): the plan starts no change there and `decide` writes nothing
   while the plan's current step is weak (reason `weak`).
 - `decide` in mode off/suggest still plans (the day graph), writes nothing.
