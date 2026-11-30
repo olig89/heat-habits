@@ -42,7 +42,7 @@ from homeassistant.util import dt as dt_util
 from .configs import hub_config, neighbour_areas, room_configs, used_entities
 from .const import CONF_OPEN_METEO, DEFAULT_OPEN_METEO, DOMAIN, SIGNAL_CHANGED
 from .core.engine import Decision, RoomEngine
-from .core.series import classify_context
+from .core.series import align, classify_context
 from .core.snapshot import Snapshot, build_snapshot
 from .core.types import ComfortReport, Feeling, HubConfig, Lesson, RoomConfig, RoomHistory, RoomState, SunInputs
 from .recorder_adapter import Bootstrap, async_read_rows, state_to_row
@@ -75,6 +75,7 @@ DECIDE_MIN_GAP = timedelta(minutes=1)
 DECIDE_FALLBACK = timedelta(hours=1)  # no next_check: the hourly step decides anyway
 FORECAST_AHEAD = timedelta(hours=6)   # a source with less forecast than this ahead counts as none
 PRICE_ADVICE = ("hold_back", "boost", "normal")
+TRACE_KEEP = timedelta(hours=26)  # the day graph's past: room temperature and feels-like per quarter hour
 
 
 def price_now(state: State | None) -> str | None:
@@ -573,6 +574,7 @@ class HeatHabitsRuntime:
     def _stepped(self, room_id: str, state: RoomState, saved: dict[str, Any], *, log: bool = True) -> None:
         self.states[room_id] = state
         self.store.room(room_id)["engine"] = saved
+        self._trace(room_id, state)
         new = tuple(x for x in state.new_lessons if (room_id, x.time) not in self._logged)
         if not log:
             self._logged.update((room_id, x.time) for x in new)
@@ -580,6 +582,36 @@ class HeatHabitsRuntime:
             self._logged.update((room_id, x.time) for x in new)
             for listener in self.lesson_listeners:
                 listener(self.rooms[room_id], new)
+
+    def _trace(self, room_id: str, state: RoomState) -> None:
+        """Keep the room's temperature and feels-like for the day graph: one point per quarter
+        hour (a later step in the same quarter replaces it), 26 h, in the store."""
+        t_room = state.blend.t_room if state.blend else None
+        feels = state.feels_like.value if state.feels_like else None
+        if t_room is None and feels is None:
+            return
+        stored = self.store.room(room_id)
+        trace = [p for p in stored.get("trace", ()) if datetime.fromisoformat(p[0]) >= state.time - TRACE_KEEP]
+        quarter = align(state.time)
+        trace = [p for p in trace if align(datetime.fromisoformat(p[0])) != quarter]
+        trace.append([state.time.isoformat(), None if t_room is None else round(t_room, 2),
+                      None if feels is None else round(feels, 2)])
+        trace.sort(key=lambda p: p[0])
+        stored["trace"] = trace
+
+    def setpoint_history(self, room_id: str, start: datetime) -> list[tuple[datetime, float | None]]:
+        """The thermostat's setpoint since ``start`` (and the one in force then), from the raw rows."""
+        rows = trim_rows([r for r in self.raw.get(self.rooms[room_id].climate, ())], start)
+        out: list[tuple[datetime, float | None]] = []
+        for r in rows:
+            v = r.get("setpoint")
+            try:
+                v = None if v is None or r.get("state") in ("unavailable", "unknown") else float(v)
+            except (TypeError, ValueError):
+                v = None
+            if not out or out[-1][1] != v:
+                out.append((max(_time(r), start), v))
+        return out
 
     @callback
     def _publish(self) -> None:

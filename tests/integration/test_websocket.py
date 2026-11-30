@@ -320,3 +320,35 @@ async def test_auto_confirmation_pause_and_try_again(hass: HomeAssistant, house,
     runtime.store.room(study)["writes_stopped"] = {"why": "x", "config": "?"}
     assert (await _call(client, type="heat_habits/retry_writes", room_id=study))["success"]
     assert runtime.store.room(study)["write_retry"] is True
+
+
+async def test_day_graph_and_next_change(
+    hass: HomeAssistant, house, hass_ws_client, freezer: FrozenDateTimeFactory
+) -> None:
+    """HH-38: the last 24 h from Heat Habits' own trace and the thermostat's history, the next
+    12 h from the stored plan, and the plan's next change for the room page."""
+    client = await hass_ws_client(hass)
+    runtime = house["entry"].runtime_data
+    study, climate = house["study"], house["study_climate"]
+    for minutes, setpoint in ((20, 20.5), (80, 21.0)):
+        freezer.move_to(T0 + timedelta(minutes=minutes))
+        hass.states.async_set(climate, "heat", {"temperature": setpoint, "current_temperature": 20.3,
+                                               "hvac_action": "idle"})
+    freezer.move_to(T0 + timedelta(hours=2))
+    await runtime.async_step()
+    graph = (await _call(client, type="heat_habits/day_graph", room_id=study))["result"]
+    assert graph["band"] == 0.5
+    assert graph["past"]["t_room"] and graph["past"]["feels_like"]  # one point per step's quarter hour
+    assert [v for _, v in graph["past"]["setpoint"]][-3:] == [20.0, 20.5, 21.0]
+    steps = graph["plan"]["steps"]
+    assert len(steps) == 48 and {"time", "setpoint", "target", "t_room", "weak"} <= steps[0].keys()
+    assert graph["plan"]["made_at"] <= graph["now"]
+    # The trace is kept in the store, one point per quarter hour.
+    trace = runtime.store.room(study)["trace"]
+    assert len({p[0][:15] for p in trace}) == len(trace)
+    # The room's next change (None when the plan is flat).
+    room = None
+    await client.send_json_auto_id({"type": "heat_habits/subscribe"})
+    await client.receive_json()
+    room = (await client.receive_json())["event"]["rooms"][0]
+    assert "next" in room and "auto" in room

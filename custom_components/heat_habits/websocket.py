@@ -11,6 +11,7 @@ the same checks, so the two stay in step; every change reloads the entry (its up
 
 from __future__ import annotations
 
+from datetime import timedelta
 from types import MappingProxyType
 from typing import Any
 
@@ -23,6 +24,7 @@ from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import floor_registry as fr
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import async_call_later
+from homeassistant.util import dt as dt_util
 
 from .areas import area_name, climates_in_area, temperature_sensors
 from .config_flow import options_errors, room_from_input, windows_from_data
@@ -45,12 +47,16 @@ from .const import (
     VERSION,
 )
 from .core.open_meteo import CREDIT
+from .core.planner import BAND
 from .core.types import ChangeSource, ComfortReport, Feeling, Lesson, RoomState
 from .entity import room_unique_id
 from .journal import lesson_message, report_message
 from .runtime import MODES, AutoNeedsConfirmation, HeatHabitsRuntime
 
 RECENT_LESSONS = 20
+GRAPH_PAST = timedelta(hours=24)
+GRAPH_AHEAD = timedelta(hours=12)
+GRAPH_PLAN_AGE = timedelta(hours=2)  # an older plan isn't acted on, so it isn't drawn either
 RECENT_REPORTS = 10
 ENTITY_KEYS = {
     "sensor": ("temperature", "feels_like", "suggested_setpoint", "time_to_temperature", "heat_up_rate",
@@ -61,7 +67,7 @@ ENTITY_KEYS = {
 
 
 def async_register_websocket(hass: HomeAssistant) -> None:
-    for command in (ws_subscribe, ws_room_detail, ws_report, ws_set_mode, ws_set_pause, ws_retry_writes,
+    for command in (ws_subscribe, ws_room_detail, ws_day_graph, ws_report, ws_set_mode, ws_set_pause, ws_retry_writes,
                     ws_room_defaults, ws_save_hub, ws_save_room, ws_remove_room):
         websocket_api.async_register_command(hass, command)
 
@@ -124,6 +130,19 @@ def _entity_ids(hass: HomeAssistant, entry: ConfigEntry, room_id: str) -> dict[s
             for domain, keys in ENTITY_KEYS.items() for key in keys}
 
 
+def _next(rt: HeatHabitsRuntime, room_id: str) -> dict[str, Any] | None:
+    """The plan's next change (time, setpoint, why), for the room page."""
+    plan = rt.engines[room_id].plan
+    if plan is None:
+        return None
+    nxt = plan.next_change(dt_util.utcnow())
+    if nxt is None:
+        return None
+    t, value = nxt
+    why = next((r.text for r in plan.reasons if r.code == "plan_change"), None)
+    return {"time": t.isoformat(), "setpoint": value, "why": why}
+
+
 def _auto(rt: HeatHabitsRuntime, room_id: str) -> dict[str, Any]:
     """Auto's state for the page: may it be chosen, and is it writing."""
     stored = rt.store.room(room_id)
@@ -166,6 +185,7 @@ def snapshot(hass: HomeAssistant) -> dict[str, Any]:
             "config": {**sub.data, "windows": windows_from_data(sub.data)},
             "mode": rt.mode(room_id) if rt else None,
             "auto": _auto(rt, room_id) if rt else None,
+            "next": _next(rt, room_id) if rt else None,
             "state": _state(rt.states.get(room_id)) if rt and rt.learning(room_id) else None,
             "entities": _entity_ids(hass, entry, room_id),
         })
@@ -266,6 +286,40 @@ def lesson_who(lesson: Lesson, names: dict[str, str]) -> str:
 
 def _num(v: float | None) -> str:
     return "?" if v is None else f"{v:g}"
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/day_graph", vol.Required("room_id"): str})
+@callback
+def ws_day_graph(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """The room's day graph: the last 24 h (room temperature and feels-like from Heat Habits' own
+    trace, the thermostat's setpoint from its history) and the next 12 h from the stored plan
+    (targets with the comfort band, predicted temperature, planned setpoints)."""
+    if (rt := _loaded_room(hass, connection, msg)) is None:
+        return
+    room_id = msg["room_id"]
+    now = dt_util.utcnow()
+    start = now - GRAPH_PAST
+    trace = [p for p in rt.store.room(room_id).get("trace", ()) if p[0] >= start.isoformat()]
+    plan = rt.engines[room_id].plan
+    steps = []
+    if plan is not None and now - plan.made_at <= GRAPH_PLAN_AGE:
+        steps = [{"time": s.time.isoformat(), "setpoint": s.setpoint, "target": None if s.weak else _r(s.target),
+                  "t_room": _r(s.t_room), "weak": s.weak, "phase": s.phase} for s in plan.steps]
+    connection.send_result(msg["id"], {
+        "now": now.isoformat(),
+        "start": start.isoformat(),
+        "end": (now + GRAPH_AHEAD).isoformat(),
+        "band": BAND,
+        "past": {
+            "t_room": [[p[0], p[1]] for p in trace],
+            "feels_like": [[p[0], p[2]] for p in trace],
+            "setpoint": [[t.isoformat(), v] for t, v in rt.setpoint_history(room_id, start)],
+        },
+        "plan": None if not steps else {
+            "made_at": plan.made_at.isoformat(), "default": plan.default, "steps": steps,
+            "changes": [[t.isoformat(), v] for t, v in plan.changes],
+        },
+    })
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/room_detail", vol.Required("room_id"): str})

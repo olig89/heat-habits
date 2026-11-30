@@ -103,6 +103,117 @@ function when(iso) {
   const t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   return d.toDateString() === new Date().toDateString() ? t : `${d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })} ${t}`;
 }
+// ---- the day graph (inline SVG, theme colours only, so it follows light and dark) ----
+const hhmm = (iso) => (iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
+const G_COL = {
+  room: "var(--primary-text-color)",
+  feels: "var(--primary-color)",
+  setpoint: "var(--state-climate-heat-color, #ff8100)",
+  band: "var(--primary-color)",
+  grid: "var(--divider-color)",
+  text: "var(--secondary-text-color)",
+};
+const GRAPH_LEGEND = `<div class="legend">
+  <span><i class="ln" style="border-color:${G_COL.room}"></i>Room temperature</span>
+  <span><i class="ln" style="border-color:${G_COL.feels}"></i>Feels like</span>
+  <span><i class="ln step" style="border-color:${G_COL.setpoint}"></i>Setpoint</span>
+  <span><i class="ln dash" style="border-color:${G_COL.setpoint}"></i>Planned setpoint</span>
+  <span><i class="ln dash" style="border-color:${G_COL.room}"></i>Expected temperature</span>
+  <span><i class="bandsw"></i>Comfort band (target ± 0.5)</span>
+</div>`;
+
+function dayGraph(g, W) {
+  if (!g || !g.start || !g.end || !g.now) return `<div class="meta">No graph yet.</div>`;
+  const past = g.past || {};
+  const H = W < 480 ? 190 : 230;
+  const L = 34, R = 10, T = 10, B = 24;
+  const t0 = Date.parse(g.start), t1 = Date.parse(g.end), now = Date.parse(g.now);
+  const x = (iso) => L + ((Date.parse(iso) - t0) / (t1 - t0)) * (W - L - R);
+  const steps = g.plan?.steps || [];
+  const stepEnd = (i) => (i + 1 < steps.length ? steps[i + 1].time : new Date(Date.parse(steps[i].time) + 900000).toISOString());
+  const vals = [];
+  for (const k of ["t_room", "feels_like", "setpoint"]) for (const [, v] of past[k] || []) if (v != null) vals.push(v);
+  for (const s of steps) {
+    for (const v of [s.setpoint, s.t_room]) if (v != null) vals.push(v);
+    if (s.target != null) vals.push(s.target - g.band, s.target + g.band);
+  }
+  if (!vals.length) return `<div class="meta">Nothing to draw yet.</div>`;
+  let lo = Math.floor(Math.min(...vals) - 0.5), hi = Math.ceil(Math.max(...vals) + 0.5);
+  if (hi - lo < 3) { const mid = (hi + lo) / 2; lo = Math.floor(mid - 1.5); hi = Math.ceil(mid + 1.5); }
+  const y = (v) => T + ((hi - v) / (hi - lo)) * (H - T - B);
+  const f = (n) => n.toFixed(1);
+  // A line through points, broken at unknown values.
+  const line = (pts) => {
+    let d = "", pen = false;
+    for (const [t, v] of pts) {
+      if (v == null) { pen = false; continue; }
+      d += `${pen ? "L" : "M"}${f(x(t))},${f(y(v))}`;
+      pen = true;
+    }
+    return d;
+  };
+  // A step line: each value holds until the next point (the last one until `until`).
+  const stepped = (pts, until) => {
+    let d = "", pen = false;
+    pts.forEach(([t, v], i) => {
+      const next = i + 1 < pts.length ? pts[i + 1][0] : until;
+      if (v == null) { pen = false; return; }
+      d += `${pen ? "L" : "M"}${f(x(t))},${f(y(v))}L${f(x(next))},${f(y(v))}`;
+      pen = true;
+    });
+    return d;
+  };
+  const nowIso = g.now;
+  const parts = [];
+  // Grid: whole degrees (every 2 when the range is wide), times every 6 h.
+  const every = hi - lo > 8 ? 2 : 1;
+  for (let v = Math.ceil(lo / every) * every; v <= hi; v += every) {
+    parts.push(`<line x1="${L}" x2="${W - R}" y1="${f(y(v))}" y2="${f(y(v))}" stroke="${G_COL.grid}" stroke-width="1"/>`);
+    parts.push(`<text x="${L - 5}" y="${f(y(v) + 4)}" text-anchor="end" font-size="11" fill="${G_COL.text}">${v}°</text>`);
+  }
+  const firstTick = new Date(t0);
+  firstTick.setMinutes(0, 0, 0);
+  firstTick.setHours(Math.ceil((firstTick.getHours() + (t0 > firstTick.getTime() ? 1 : 0)) / 6) * 6);
+  for (let t = firstTick.getTime(); t <= t1; t += 6 * 3600000) {
+    const xi = x(new Date(t).toISOString());
+    if (xi < L + 12 || xi > W - R - 12) continue;
+    parts.push(`<line x1="${f(xi)}" x2="${f(xi)}" y1="${T}" y2="${H - B}" stroke="${G_COL.grid}" stroke-width="1" stroke-dasharray="2 3"/>`);
+    parts.push(`<text x="${f(xi)}" y="${H - 7}" text-anchor="middle" font-size="11" fill="${G_COL.text}">${hhmm(new Date(t).toISOString())}</text>`);
+  }
+  // Ahead: the comfort band and the target, the planned setpoints and the expected temperature.
+  if (steps.length) {
+    // One polygon per run of steps that have a target (a weak slot has none).
+    let run = [];
+    const flush = () => {
+      if (run.length) {
+        const top = run.map(([a, b, c]) => `${f(a)},${f(c)} ${f(b)},${f(c)}`).join(" ");
+        const bottom = run.slice().reverse().map(([a, b, , d]) => `${f(b)},${f(d)} ${f(a)},${f(d)}`).join(" ");
+        parts.push(`<polygon points="${top} ${bottom}" fill="${G_COL.band}" fill-opacity="0.14" stroke="none"/>`);
+      }
+      run = [];
+    };
+    steps.forEach((s, i) => {
+      if (s.target == null) { flush(); return; }
+      run.push([x(s.time), x(stepEnd(i)), y(s.target + g.band), y(s.target - g.band)]);
+    });
+    flush();
+    const last = stepEnd(steps.length - 1);
+    parts.push(`<path d="${stepped(steps.map((s) => [s.time, s.target]), last)}" fill="none" stroke="${G_COL.band}" stroke-width="1" stroke-opacity="0.6"/>`);
+    parts.push(`<path d="${stepped(steps.map((s) => [s.time, s.setpoint]), last)}" fill="none" stroke="${G_COL.setpoint}" stroke-width="2" stroke-dasharray="5 4"/>`);
+    parts.push(`<path d="${line(steps.map((s, i) => [stepEnd(i), s.t_room]))}" fill="none" stroke="${G_COL.room}" stroke-width="1.5" stroke-dasharray="4 3" opacity="0.8"/>`);
+  }
+  // The last day: setpoint, feels-like, room temperature.
+  parts.push(`<path d="${stepped(past.setpoint || [], nowIso)}" fill="none" stroke="${G_COL.setpoint}" stroke-width="2"/>`);
+  parts.push(`<path d="${line(past.feels_like || [])}" fill="none" stroke="${G_COL.feels}" stroke-width="2"/>`);
+  parts.push(`<path d="${line(past.t_room || [])}" fill="none" stroke="${G_COL.room}" stroke-width="2"/>`);
+  // Now.
+  const xn = x(nowIso);
+  parts.push(`<line x1="${f(xn)}" x2="${f(xn)}" y1="${T}" y2="${H - B}" stroke="${G_COL.text}" stroke-width="1.5"/>`);
+  parts.push(`<text x="${f(xn + 4)}" y="${T + 10}" font-size="11" fill="${G_COL.text}">now</text>`);
+  const label = `Room temperature, feels-like and setpoint over the last 24 hours, and the plan for the next 12 hours between ${lo} and ${hi} °C`;
+  return `<svg class="daygraph" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)}">${parts.join("")}</svg>`;
+}
+
 // "Sun 19:20" within the last week, else "12 Nov 19:20".
 function stamp(iso) {
   if (!iso) return "";
@@ -190,9 +301,12 @@ class HeatHabitsPanel extends HTMLElement {
 
   connectedCallback() {
     if (this._hass && !this._unsub) this._subscribe();
+    this._onResize = () => { if (this._roomId && !this._editing()) this._render(); };
+    window.addEventListener("resize", this._onResize);
   }
 
   disconnectedCallback() {
+    if (this._onResize) window.removeEventListener("resize", this._onResize);
     if (this._unsub) {
       this._unsub.then((u) => u()).catch(() => {});
       this._unsub = null;
@@ -286,6 +400,14 @@ class HeatHabitsPanel extends HTMLElement {
       mb.hass = this._hass;
       mb.narrow = this._narrow;
     }
+    // The graph is drawn at the width its box had; redraw once if the box turned out different.
+    const box = this.shadowRoot.querySelector(".graphbox");
+    if (box && this._graphWidth && Math.abs(box.clientWidth - this._graphWidth) > 2 && !this._redrawn) {
+      this._redrawn = true;
+      setTimeout(() => this._render(), 0);
+    } else {
+      this._redrawn = false;
+    }
   }
 
   _body(d) {
@@ -366,15 +488,41 @@ class HeatHabitsPanel extends HTMLElement {
 
   _roomCard(room) {
     const s = room.state;
-    const head = `<div class="roomhead"><ha-icon class="areaicon" icon="${esc(this._roomIcon(room))}"></ha-icon><div class="roomname">${esc(room.name)}</div></div>`;
+    const head = `<div class="roomhead"><ha-icon class="areaicon" icon="${esc(this._roomIcon(room))}"></ha-icon><div class="roomname">${esc(room.name)}</div>${this._autoBadge(room)}</div>`;
     const open = `data-action="open" data-room="${esc(room.id)}" tabindex="0" role="button" aria-label="Open ${esc(room.name)}"`;
     if (room.mode === "off") return `<div class="card room off" ${open}>${head}<div class="meta">Off</div></div>`;
     if (!s) return `<div class="card room" ${open}>${head}<div class="meta">Waiting for its first step…</div></div>`;
     return `<div class="card room" ${open}>
       ${head}
       ${this._figures(room, s)}
-      ${room.mode === "suggest" ? this._feelButtons(room) : ""}
+      ${room.mode !== "off" ? this._feelButtons(room) : ""}
     </div>`;
+  }
+
+  // "Auto" on the card, with what's holding it back if anything.
+  _autoBadge(room) {
+    if (room.mode !== "auto") return "";
+    const a = room.auto || {};
+    const paused = this._data?.pause?.paused;
+    const hold = a.hold && new Date(a.hold.until) > new Date();
+    const extra = a.stopped ? " · stopped" : paused ? " · paused" : hold ? " · holding" : "";
+    const title = a.stopped ? "Auto stopped after writes failed: open the room to try again"
+      : paused ? `Auto is paused${this._data?.pause?.reason ? `: ${this._data.pause.reason}` : ""}`
+      : hold ? `Holding ${a.hold.why === "person" ? "a person's" : "another automation's"} change until ${hhmm(a.hold.until)}`
+      : "Heat Habits sets this room's thermostat";
+    return `<span class="badge auto ${a.stopped ? "bad" : paused || hold ? "quiet" : ""}" title="${esc(title)}"><ha-icon icon="mdi:thermostat-auto"></ha-icon>Auto${extra}</span>`;
+  }
+
+  // The plan's next change, or the hold in force, in one sentence.
+  _nextLine(room) {
+    const a = room.auto || {};
+    if (room.mode === "auto" && a.hold && new Date(a.hold.until) > new Date()) {
+      return `Holding ${a.hold.why === "person" ? "a change someone made" : "another automation's change"} (${num(a.hold.setpoint)} °C) until ${hhmm(a.hold.until)}, then follows the plan.`;
+    }
+    const n = room.next;
+    if (!n) return room.mode === "auto" ? "No change planned in the next 12 hours." : "";
+    const verb = room.mode === "auto" ? "sets" : "would set";
+    return `Next: at ${hhmm(n.time)} it ${verb} ${num(n.setpoint)} °C${n.why ? ` (${esc(n.why)})` : ""}.`;
   }
 
   _roomDetail(d, room) {
@@ -397,7 +545,12 @@ class HeatHabitsPanel extends HTMLElement {
       <div class="card">${head}
         ${this._figures(room, s)}
         <div class="meta">Air ${num(s.temperature)} °C${this._direction(room, s).label ? ` · ${esc(this._direction(room, s).label)}` : ""} · updated ${esc(when(s.time))}</div>
-        ${room.mode === "suggest" ? this._feelButtons(room) : ""}
+        ${this._nextLine(room) ? `<div class="nextline"><ha-icon icon="mdi:clock-outline"></ha-icon> ${this._nextLine(room)}</div>` : ""}
+        ${room.mode !== "off" ? this._feelButtons(room) : ""}
+      </div>
+      <div class="card graphcard">
+        <h2 class="inline">The last day and the next 12 hours</h2>
+        ${this._graphCard(room)}
       </div>
       <div class="twocol">
         <div class="card">
@@ -460,12 +613,27 @@ class HeatHabitsPanel extends HTMLElement {
   async _loadDetail(roomId, quiet) {
     if (!quiet) this._detail[roomId] = { loading: true };
     try {
-      const data = await this._hass.callWS({ type: "heat_habits/room_detail", room_id: roomId });
-      this._detail[roomId] = { data };
+      const [data, graph] = await Promise.all([
+        this._hass.callWS({ type: "heat_habits/room_detail", room_id: roomId }),
+        this._hass.callWS({ type: "heat_habits/day_graph", room_id: roomId }).catch(() => null),
+      ]);
+      this._detail[roomId] = { data, graph };
     } catch (err) {
       this._detail[roomId] = { error: ERRORS[err.code] || err.message || String(err) };
     }
     if (!this._editing()) this._render();
+  }
+
+  _graphCard(room) {
+    const g = this._detail[room.id]?.graph;
+    if (!g) return `<div class="meta">${this._detail[room.id]?.loading ? "Loading…" : "No graph yet."}</div>`;
+    // Drawn at the card's real width, so its text stays readable at 360 px.
+    const box = this.shadowRoot.querySelector(".graphbox");
+    const width = Math.max(260, Math.min(1100, box?.clientWidth || (this.clientWidth || 700) - 64));
+    this._graphWidth = width;
+    return `<div class="graphbox">${dayGraph(g, width)}</div>${GRAPH_LEGEND}
+      ${g.plan?.default ? `<div class="meta">The room's heating isn't learnt well enough yet to plan exactly: the plan starts the heating a usual lead time early.</div>` : ""}
+      ${!g.plan ? `<div class="meta">No current plan to show ahead.</div>` : ""}`;
   }
 
   // ---- settings ----
@@ -913,6 +1081,19 @@ const STYLES = `
   .activity li { padding:4px 0; border-bottom:1px solid var(--divider-color); }
   .activity .t { font-variant-numeric: tabular-nums; color: var(--secondary-text-color); }
   .roomtools { margin-top:0; margin-bottom:8px; }
+  .badge { display:inline-flex; align-items:center; gap:3px; font-size:12px; font-weight:500; padding:2px 8px; border-radius:10px; background: color-mix(in srgb, var(--primary-color) 18%, var(--card-background-color)); color: var(--primary-color); white-space:nowrap; margin-left:auto; }
+  .badge ha-icon { --mdc-icon-size:15px; }
+  .badge.quiet { background: var(--secondary-background-color); color: var(--secondary-text-color); }
+  .badge.bad { background: color-mix(in srgb, var(--error-color, #db4437) 15%, var(--card-background-color)); color: var(--error-color, #db4437); }
+  .nextline { display:flex; gap:6px; align-items:flex-start; font-size:14px; margin-top:8px; }
+  .nextline ha-icon { --mdc-icon-size:18px; color: var(--secondary-text-color); flex:none; }
+  .graphbox { width:100%; overflow:hidden; }
+  .daygraph { display:block; max-width:100%; height:auto; }
+  .legend { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:12px; color: var(--secondary-text-color); margin-top:6px; }
+  .legend span { display:inline-flex; align-items:center; gap:5px; }
+  .legend .ln { display:inline-block; width:18px; border-top:2px solid; }
+  .legend .ln.dash { border-top-style:dashed; }
+  .bandsw { display:inline-block; width:18px; height:10px; background: color-mix(in srgb, var(--primary-color) 14%, transparent); border:1px solid color-mix(in srgb, var(--primary-color) 40%, transparent); }
   .detailhead { margin-bottom:12px; }
   .explain { color: var(--secondary-text-color); font-size:13px; line-height:1.45; }
   .credit { margin-top:16px; }
