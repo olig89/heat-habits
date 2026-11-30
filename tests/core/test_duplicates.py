@@ -104,3 +104,67 @@ def test_a_bias_change_at_refit_refreezes_the_default_so_the_suggestion_stays_at
     assert new.suggestion.setpoint == 21.0       # no jump to ~22 with no lesson behind it
     # Without re-freezing, the old default would have asked for about 1.2 K more.
     assert old_default[new.suggestion.slot] - new.feels_like.correction + new.blend.thermostat_sensor_bias > 21.9
+
+
+def test_a_room_with_lessons_keeps_its_suggestion_when_the_bias_moves():
+    # HH-46: lessons were valued with the old blend; after the merge the thermostat sensor bias moves
+    # by about +1.2 K. Their feels-like is re-based by the same shift, so nothing drifts.
+    from datetime import datetime
+
+    from custom_components.heat_habits.core.types import ChangeSource
+    from .synth import TZ
+    raises = {datetime(2026, 11, d, 7, 0, tzinfo=TZ): ChangeSource.APP for d in (16, 17, 18, 19, 20)}
+    lows = {datetime(2026, 11, d, 10, 0, tzinfo=TZ): ChangeSource.APP for d in (16, 17, 18, 19, 20)}
+
+    def setpoint(t):
+        lt = t.astimezone(TZ)
+        return 22.5 if lt.weekday() < 5 and 7 <= lt.hour < 10 else 21.0
+    h = history(days=7, offsets={CLIMATE: lambda t: 0.0, KNX: lambda t: 0.0, NETATMO: lambda t: -1.2},
+                setpoint=setpoint, sources=raises | lows)
+    r = room(reference_sensor=NETATMO)
+    now = datetime(2026, 11, 23, 7, 30, tzinfo=TZ) - timedelta(days=1)   # Sun 22 Nov
+    when = datetime(2026, 11, 20, 8, 0, tzinfo=TZ)                        # a lesson slot (Friday 08:00)
+    eng = RoomEngine(r, HUB)
+    original = B.find_duplicates
+    try:
+        B.find_duplicates = lambda *a, **k: {}
+        eng.nightly_refit(now, h)
+        eng.hourly_step(now, h)
+    finally:
+        B.find_duplicates = original
+    assert len(eng.lessons) >= 8
+    targets_before = [x.feels_like_target for x in eng.lessons]
+    before = eng._moment(__import__("custom_components.heat_habits.core.engine", fromlist=["_View"])._View(r, h),
+                         when)[0].thermostat_sensor_bias
+    from custom_components.heat_habits.core.preferences import preferred
+    from custom_components.heat_habits.core.slots import slot_of
+    slot = slot_of(when, TZ)
+    sugg_before = preferred(eng.preferences, slot)[0] + before
+    eng.nightly_refit(now + timedelta(minutes=30), h)   # the merge: bias +1.2 K
+    eng.hourly_step(now + timedelta(minutes=30), h)
+    view = __import__("custom_components.heat_habits.core.engine", fromlist=["_View"])._View(r, h)
+    after = eng._moment(view, when)[0].thermostat_sensor_bias
+    assert after - before == pytest.approx(1.2, abs=0.1)
+    assert len(eng.lessons) == len(targets_before)                       # no new lesson
+    assert all(b - a == pytest.approx(-1.2, abs=0.1) for a, b in
+               zip(targets_before, (x.feels_like_target for x in eng.lessons), strict=True))
+    sugg_after = preferred(eng.preferences, slot)[0] + after
+    # preferred − correction + bias: the correction is the same then, so compare preferred + bias.
+    assert abs(sugg_after - sugg_before) <= 0.5 / 2 + 0.05                # within one step (half either way)
+
+
+def test_a_small_bias_drift_rebases_lessons_and_default_alike():
+    from custom_components.heat_habits.core.types import SensorBias
+    h, r = office(days=6), room(reference_sensor=NETATMO)
+    now = h.end - timedelta(days=1)
+    eng = RoomEngine(r, HUB)
+    eng.nightly_refit(now, h)
+    eng.hourly_step(now, h)
+    default_before = dict(eng.default)
+    # Pretend last night's biases read the Netatmo 0.1 K differently.
+    eng._biases = {**eng._biases, KNX: SensorBias(entity_id=KNX, steady=eng._biases[KNX].steady + 0.1,
+                                                  relative_to="reference", samples=500)}
+    eng.nightly_refit(now + timedelta(hours=1), h)
+    shift = next(iter(eng.default.values())) - next(iter(default_before.values()))
+    # Relearnt back: the KNX correction is 0.1 K smaller, so the room (mean of two) reads 0.05 K warmer.
+    assert shift == pytest.approx(0.05, abs=0.02)

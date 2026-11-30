@@ -243,8 +243,13 @@ same value), `learn_biases` marks the thermostat `SensorBias(relative_to="duplic
 same_as=<sensor>)`: the named sensor is kept, the copy is shown with weight 0 ("same sensor as
 …: counted once") and the remaining sources follow the usual 1 / 2 (reference) / 3+ rules.
 `thermostat_sensor_bias` still comes from the thermostat's reading. A refit that moves the
-thermostat sensor bias by more than 0.2 K re-freezes the frozen default (lessons keep their
-recorded feels-like), so a room with no lessons keeps suggesting its setpoint.
+thermostat sensor bias by more than 0.2 K re-freezes the frozen default, so a room with no
+lessons keeps suggesting its setpoint.
+
+Re-basing (HH-46): at every refit whose new biases read the room differently on the same
+readings, the engine shifts every stored feels-like target (lessons, report targets, the frozen
+default) by that shift (median over the last 24 h, sun left out), so a lesson keeps meaning
+"someone chose setpoint S then" and the suggestion doesn't drift with the blend.
 
 ### `core/conditions.py` (HH-04), lane A internal
 

@@ -79,6 +79,7 @@ SUGGESTION_KEEP = timedelta(days=15)
 THERMAL_WINDOW = timedelta(days=90)
 DEFAULT_LOOKBACK = 14            # days searched back for each slot's setpoint (frozen default)
 EXPECTED_WINDOW = timedelta(hours=4)
+REBASE_MIN = 0.01                # K: a smaller blend shift leaves stored targets as they are
 REFREEZE_BIAS = 0.2              # K change in the thermostat sensor bias at a refit that re-freezes the default
 IDLE_DUTY = 0.05                 # heating duty over the last hour at or below this counts as idle
 SUN_SENSOR_NOTE = 0.5            # K at full sun: the only sensor is "often in sun"
@@ -553,17 +554,49 @@ class RoomEngine:
                          earliest_change=earliest, max_changes=left, price_now=price_now, tz=self._hub.tz,
                          since=since)
 
+    def _rebase(self, view: _View, now: datetime, old: Mapping[str, SensorBias]) -> None:
+        """Keep everything stored in feels-like terms consistent with a changed blend (HH-46).
+
+        A lesson's feels-like target (and a report's, and the frozen default) was valued through the
+        blend of its time. If the biases now say the room is ``shift`` K warmer or colder on the same
+        readings, those targets meant ``shift`` K more or less too: shift them alike, so the
+        suggestion doesn't drift by the bias change with no new information. ``shift`` is the median,
+        over the last 24 h hourly, of new minus old room temperature on the same readings, sun left
+        out (only the steady part carries over to other times)."""
+        diffs = []
+        for k in range(24):
+            t = now - timedelta(hours=k, minutes=1)
+            if t < view.history.start:
+                break
+            readings = readings_at(t, self._room, view.history, series=view.src)
+            a = blend(readings, old, room=self._room, sun_on_facade=0.0).t_room
+            b = blend(readings, self._biases, room=self._room, sun_on_facade=0.0).t_room
+            if a is not None and b is not None:
+                diffs.append(b - a)
+        if not diffs:
+            return
+        shift = statistics.median(diffs)
+        if abs(shift) < REBASE_MIN:
+            return
+        self._lessons = [replace(x, feels_like_target=round(x.feels_like_target + shift, 3)) for x in self._lessons]
+        self._targets = {k: [(t, round(v + shift, 3), w) for t, v, w in ts] for k, ts in self._targets.items()}
+        if self._default is not None:
+            self._default = {sl: round(v + shift, 3) for sl, v in self._default.items()}
+        self._dirty = True
+
     def nightly_refit(self, now: datetime, history: RoomHistory) -> None:
         """Refit sensor biases, the thermal model and preferences from history before ``now``.
         On a new engine this is the bootstrap: call it, then ``hourly_step``."""
         view = _View(self._room, history)
         probe = now - timedelta(minutes=1)
-        before = self._blend(view, probe).thermostat_sensor_bias if self._biases else None
+        old_biases = dict(self._biases)
+        before = self._blend(view, probe).thermostat_sensor_bias if old_biases else None
         self._biases = learn_biases(self._room, self._hub, history, now=now, prior=self._biases)
+        if old_biases:
+            self._rebase(view, now, old_biases)
         # A material change in how the room is measured (e.g. a duplicate sensor no longer counted
-        # twice, HH-45) changes the thermostat sensor bias. The frozen default stored the old one,
-        # so with no lessons the suggestion would jump: re-freeze it with the new biases, so it
-        # stays at the current setpoint. Lessons keep their recorded feels-like.
+        # twice, HH-45) changes the thermostat sensor bias: re-freeze the default with the new
+        # biases (exact), so a room with no lessons stays at its current setpoint.
         after = self._blend(view, probe).thermostat_sensor_bias
         if before is not None and abs(after - before) > REFREEZE_BIAS and self._default is not None:
             self._default = None
