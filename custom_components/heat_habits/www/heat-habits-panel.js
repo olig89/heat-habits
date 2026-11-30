@@ -214,6 +214,13 @@ function dayGraph(g, W) {
   return `<svg class="daygraph" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)}">${parts.join("")}</svg>`;
 }
 
+// "Loses heat about 1.8× faster than similar rooms: check windows, doors and vents."
+function leakText(leak) {
+  const t = String(leak.text || "").trim();
+  const s = t ? t[0].toUpperCase() + t.slice(1) : `Loses heat about ${Number(leak.ratio).toFixed(1)}× faster than similar rooms`;
+  return /[.!]$/.test(s) ? s : `${s}.`;
+}
+
 // "Sun 19:20" within the last week, else "12 Nov 19:20".
 function stamp(iso) {
   if (!iso) return "";
@@ -488,11 +495,12 @@ class HeatHabitsPanel extends HTMLElement {
 
   _roomCard(room) {
     const s = room.state;
-    const head = `<div class="roomhead"><ha-icon class="areaicon" icon="${esc(this._roomIcon(room))}"></ha-icon><div class="roomname">${esc(room.name)}</div>${this._autoBadge(room)}</div>`;
+    const leak = room.leak ? `<ha-icon class="leakicon" icon="mdi:weather-windy" title="${esc(leakText(room.leak))}" aria-label="${esc(leakText(room.leak))}"></ha-icon>` : "";
+    const head = `<div class="roomhead"><ha-icon class="areaicon" icon="${esc(this._roomIcon(room))}"></ha-icon><div class="roomname">${esc(room.name)}</div>${leak}${this._autoBadge(room)}</div>`;
     const open = `data-action="open" data-room="${esc(room.id)}" tabindex="0" role="button" aria-label="Open ${esc(room.name)}"`;
     if (room.mode === "off") return `<div class="card room off" ${open}>${head}<div class="meta">Off</div></div>`;
     if (!s) return `<div class="card room" ${open}>${head}<div class="meta">Waiting for its first step…</div></div>`;
-    return `<div class="card room" ${open}>
+    return `<div class="card room ${room.leak ? "leaky" : ""}" ${open}>
       ${head}
       ${this._figures(room, s)}
       ${room.mode !== "off" ? this._feelButtons(room) : ""}
@@ -571,8 +579,9 @@ class HeatHabitsPanel extends HTMLElement {
           <table class="plain"><tr><th>Sensor</th><th class="num">Reads</th><th class="num">Bias</th><th class="num">Weight</th></tr>
           ${s.sources.map((x) => `<tr title="${esc(x.reason)}"><td>${esc(this._name(x.entity_id))}<div class="meta">${esc(x.reason)}</div></td><td class="num">${num(x.reading)}</td><td class="num">${signed(x.bias)}</td><td class="num">${num(100 * (x.weight || 0), 0)} %</td></tr>`).join("")}</table>
         </div>
-        <div class="card">
+        <div class="card ${room.leak ? "leaky" : ""}">
           <h2 class="inline">Heating</h2>
+          ${room.leak ? `<div class="leakline"><ha-icon icon="mdi:weather-windy"></ha-icon> ${esc(leakText(room.leak))}</div>` : ""}
           <div><b>${esc(EFFECT_LABEL[s.heating_effect] || s.heating_effect)}</b>: ${esc(EFFECT_HELP[s.heating_effect] || "")}</div>
           ${fit ? `<div class="meta">${esc(fit.reason || "")}${fit.days_used != null ? ` · ${num(fit.days_used)} days used` : ""}${fit.lag_minutes != null ? ` · responds after ${fit.lag_minutes} min` : ""}${fit.r2 != null ? ` · fit R² ${num(fit.r2, 2)}` : ""}</div>` : ""}
           <div class="meta">Heat-up rate: ${s.heat_up_rate == null ? "not known yet" : `${signed(s.heat_up_rate, 2)} K/h with the heating on`} · Time to temperature: ${s.time_to_temperature == null ? "not known yet" : `${s.time_to_temperature} min`}</div>
@@ -1085,6 +1094,10 @@ const STYLES = `
   .badge ha-icon { --mdc-icon-size:15px; }
   .badge.quiet { background: var(--secondary-background-color); color: var(--secondary-text-color); }
   .badge.bad { background: color-mix(in srgb, var(--error-color, #db4437) 15%, var(--card-background-color)); color: var(--error-color, #db4437); }
+  .card.leaky { border-color: var(--warning-color, #ffa600); }
+  .leakicon { --mdc-icon-size:18px; color: var(--warning-color, #ffa600); flex:none; }
+  .leakline { display:flex; gap:6px; align-items:flex-start; color: var(--warning-color, #ffa600); font-size:14px; margin-bottom:6px; }
+  .leakline ha-icon { --mdc-icon-size:18px; flex:none; }
   .nextline { display:flex; gap:6px; align-items:flex-start; font-size:14px; margin-top:8px; }
   .nextline ha-icon { --mdc-icon-size:18px; color: var(--secondary-text-color); flex:none; }
   .graphbox { width:100%; overflow:hidden; }

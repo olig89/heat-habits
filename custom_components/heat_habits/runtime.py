@@ -42,6 +42,7 @@ from homeassistant.util import dt as dt_util
 from .configs import hub_config, neighbour_areas, room_configs, used_entities
 from .const import CONF_OPEN_METEO, DEFAULT_OPEN_METEO, DOMAIN, SIGNAL_CHANGED
 from .core.engine import Decision, RoomEngine
+from .core.leak import leak_flags
 from .core.series import align, classify_context
 from .core.snapshot import Snapshot, build_snapshot
 from .core.types import ComfortReport, Feeling, HubConfig, Lesson, RoomConfig, RoomHistory, RoomState, SunInputs
@@ -180,6 +181,7 @@ class HeatHabitsRuntime:
         self.sunshine = Sunshine(hass, enabled=entry.options.get(CONF_OPEN_METEO, DEFAULT_OPEN_METEO))
         self.weather = WeatherForecast(hass, self.hub.weather)
         self.decisions: dict[str, Decision] = {}
+        self.leaks: dict[str, dict[str, Any]] = {}     # room -> LeakFlag.to_dict() (HH-39)
         self._checks: dict[str, CALLBACK_TYPE] = {}   # room -> its scheduled next_check
         self._soon: dict[str, CALLBACK_TYPE] = {}     # room -> a debounced decide after a thermostat change
         self._climates: dict[str, str] = {r.climate: r.room_id for r in self.rooms.values()}
@@ -215,6 +217,7 @@ class HeatHabitsRuntime:
             self.engines[room_id] = engine or RoomEngine(room, self.hub)
             self.states[room_id] = self.engines[room_id].last_state if self.learning(room_id) else None
             self._logged.update((room_id, x.time) for x in self.engines[room_id].lessons)
+        self.update_leaks()  # from the fits restored with the engines
         if self.entities:
             self._unsubs.append(async_track_state_change_event(self.hass, sorted(self.entities), self._on_change))
 
@@ -427,6 +430,7 @@ class HeatHabitsRuntime:
             self._stepped(room_id, state, saved, log=not new)  # history's lessons go unlogged
             if new:
                 self.store.room(room_id)["bootstrapped"] = now.isoformat()
+        self.update_leaks()  # new rooms were fitted
         await self.store.async_save()
 
     def _bootstrap_room(self, room_id: str, snap: Snapshot, now: datetime,
@@ -564,7 +568,9 @@ class HeatHabitsRuntime:
             for room_id in [r for r in self.rooms if self.learning(r)]:
                 saved = await self.hass.async_add_executor_job(self._refit_room, room_id, snap, now)
                 self.store.room(room_id)["engine"] = saved
+            self.update_leaks()
             self.store.schedule_save()
+        self._publish()
 
     def _refit_room(self, room_id: str, snap: Snapshot, now: datetime) -> dict[str, Any]:
         engine = self.engines[room_id]
@@ -582,6 +588,17 @@ class HeatHabitsRuntime:
             self._logged.update((room_id, x.time) for x in new)
             for listener in self.lesson_listeners:
                 listener(self.rooms[room_id], new)
+
+    def update_leaks(self) -> None:
+        """Rooms that lose heat much faster than similar rooms (``core/leak.py``): compared within
+        each heating type over every room's thermal fit, after each nightly refit and at load."""
+        try:
+            flags = leak_flags({r: (room.heating_type, self.engines[r].fit)
+                                for r, room in self.rooms.items() if r in self.engines})
+        except Exception:  # a warning must never stop the refit
+            _LOGGER.exception("Heat Habits could not compare the rooms' heat loss")
+            return
+        self.leaks = {r: f.to_dict() for r, f in flags.items()}
 
     def _trace(self, room_id: str, state: RoomState) -> None:
         """Keep the room's temperature and feels-like for the day graph: one point per quarter

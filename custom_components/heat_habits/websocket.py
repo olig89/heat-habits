@@ -186,6 +186,7 @@ def snapshot(hass: HomeAssistant) -> dict[str, Any]:
             "mode": rt.mode(room_id) if rt else None,
             "auto": _auto(rt, room_id) if rt else None,
             "next": _next(rt, room_id) if rt else None,
+            "leak": rt.leaks.get(room_id) if rt else None,
             "state": _state(rt.states.get(room_id)) if rt and rt.learning(room_id) else None,
             "entities": _entity_ids(hass, entry, room_id),
         })
