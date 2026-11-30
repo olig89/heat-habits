@@ -34,8 +34,7 @@ class PauseAutoSwitch(SwitchEntity):
     def __init__(self, runtime: HeatHabitsRuntime) -> None:
         self.runtime = runtime
         self._attr_unique_id = f"{runtime.entry.entry_id}_pause_auto"
-        self._attr_device_info = hub_device(runtime.entry.entry_id)
-        self.entity_id = "switch.heat_habits_pause_auto"
+        self._attr_device_info = hub_device(runtime.entry.entry_id)  # "Heat Habits" + "Pause Auto"
 
     async def async_added_to_hass(self) -> None:
         @callback

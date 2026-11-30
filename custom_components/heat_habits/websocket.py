@@ -1,9 +1,10 @@
 """The sidebar page's API (websocket commands).
 
-Seeing the rooms, saying how one feels and setting a room's mode are open to anyone who can
-open the page (they are what the room's own entities offer). The hub's sources and limits and
-adding, changing or removing rooms are for admins only: the page hides those from other users
-and these commands refuse them.
+Seeing the rooms and saying how one feels are open to anyone who can
+open the page (the room's own buttons offer the same). Everything that changes what Heat Habits
+does is for admins only and these commands refuse anyone else: a room's mode (Auto included,
+whose confirmation is enforced here, not only in the page), Pause Auto, Try again, the hub's
+sources and limits, and adding, changing or removing rooms.
 
 Settings write the same config entry and room subentries as Home Assistant's own flows, with
 the same checks, so the two stay in step; every change reloads the entry (its update listener).
@@ -383,6 +384,7 @@ async def ws_report(hass: HomeAssistant, connection: websocket_api.ActiveConnect
     vol.Required("mode"): vol.In(list(MODES)),
     vol.Optional("confirm", default=False): bool,
 })
+@websocket_api.require_admin
 @websocket_api.async_response
 async def ws_set_mode(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
     """Off, Suggest or Auto (the room's mode select). Auto needs ``confirm`` until the room's
@@ -398,6 +400,7 @@ async def ws_set_mode(hass: HomeAssistant, connection: websocket_api.ActiveConne
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/set_pause", vol.Required("on"): bool})
+@websocket_api.require_admin
 @websocket_api.async_response
 async def ws_set_pause(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
     """Pause Auto everywhere (the hub's switch)."""
@@ -409,6 +412,7 @@ async def ws_set_pause(hass: HomeAssistant, connection: websocket_api.ActiveConn
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/retry_writes", vol.Required("room_id"): str})
+@websocket_api.require_admin
 @websocket_api.async_response
 async def ws_retry_writes(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
     """"Try again" after writes were stopped: the next successful write clears the problem."""

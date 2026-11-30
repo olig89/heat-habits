@@ -23,6 +23,7 @@ room is reconfigured.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -31,12 +32,13 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import CALLBACK_TYPE, Context, Event, EventStateChangedData, HomeAssistant, State, callback
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.util import dt as dt_util
 
 from .const import AUTO_PARENT_ID, CONF_PAUSE_WHILE_ENTITY, CONF_PAUSE_WHILE_STATES, DOMAIN
+
+GONE = (STATE_UNAVAILABLE, STATE_UNKNOWN)
 from .core.auto import MAX_STEP, MAX_WRITES_PER_DAY, ROUND_TOL, WRITE_SPACING, writes_today
 from .core.engine import Decision
 from .core.types import RoomConfig
@@ -49,6 +51,7 @@ _LOGGER = logging.getLogger(__name__)
 STARTUP_GRACE = timedelta(minutes=15)
 RESUME_GRACE = timedelta(minutes=15)
 READBACK_DELAY = 90  # seconds for a thermostat (often a cloud one) to show the new setpoint
+WRITE_TIMEOUT = 30   # seconds a set_temperature call may take; a hung call never holds the runtime's lock longer
 MAX_FAILURES = 3
 EPS = 1e-6
 
@@ -75,19 +78,28 @@ class AutoWriter:
         self.resume_at: datetime | None = None
         self.skips: dict[str, tuple[datetime, str]] = {}   # room -> (when, why) the last write was dropped
         self._readbacks: dict[str, CALLBACK_TYPE] = {}
+        self._interfered: set[str] = set()   # rooms whose thermostat someone else changed since our write
         self._unsubs: list[CALLBACK_TYPE] = []
 
     # --- lifecycle -----------------------------------------------------------------------
 
     @callback
     def async_start(self) -> None:
-        """Watch the "Pause Auto while…" entity; clear stops whose room was reconfigured."""
+        """Watch the "Pause Auto while…" entity and the price advice; clear stops whose room was
+        reconfigured, and raise the repair issue again for every room whose writes stay stopped
+        (an issue doesn't survive a restart by itself)."""
         if self.pause_entity:
             self._unsubs.append(async_track_state_change_event(self.hass, [self.pause_entity], self._on_pause_entity))
-        for room_id, room in self.rt.rooms.items():
+        if self.rt.hub.price_advice:
+            self._unsubs.append(async_track_state_change_event(self.hass, [self.rt.hub.price_advice], self._on_price))
+        for room_id in self.rt.rooms:
             stopped = self.rt.store.room(room_id).get("writes_stopped")
-            if stopped and stopped.get("config") != config_hash(self._room_data(room_id)):
+            if not stopped:
+                continue
+            if stopped.get("config") != config_hash(self._room_data(room_id)):
                 self._clear_failures(room_id)  # the room was reconfigured: writes may resume
+            else:
+                self._raise_issue(room_id, stopped.get("why") or "")
 
     @callback
     def async_stop(self) -> None:
@@ -107,11 +119,17 @@ class AutoWriter:
         """The Pause Auto switch."""
         return bool(self.rt.store.data.hub.get("pause_auto"))
 
+    def _pausing(self, state: State | None) -> bool:
+        """With a "Pause Auto while…" entity set: a missing, unavailable or unknown state pauses
+        (it fails closed); a known state pauses when it's one of the configured states."""
+        if state is None or state.state in GONE:
+            return True
+        return state.state.strip().lower() in self.pause_states
+
     def pause_while_matches(self) -> bool:
         if not self.pause_entity or not self.pause_states:
             return False
-        state = self.hass.states.get(self.pause_entity)
-        return state is not None and state.state.strip().lower() in self.pause_states
+        return self._pausing(self.hass.states.get(self.pause_entity))
 
     def paused(self, now: datetime | None = None) -> bool:
         """Auto writes nothing anywhere: the switch, "Pause Auto while…", or its resume grace."""
@@ -124,7 +142,10 @@ class AutoWriter:
         if self.pause_auto:
             return "Pause Auto is on"
         if self.pause_while_matches():
-            return f"paused while {self.pause_entity} is {self.hass.states.get(self.pause_entity).state}"
+            state = self.hass.states.get(self.pause_entity)
+            if state is None or state.state in GONE:
+                return f"paused: {self.pause_entity} is {'missing' if state is None else state.state}, so it can't say"
+            return f"paused while {self.pause_entity} is {state.state}"
         if self.resume_at is not None and now < self.resume_at:
             return f"resuming at {dt_util.as_local(self.resume_at):%H:%M}"
         return None
@@ -133,18 +154,24 @@ class AutoWriter:
     def _on_pause_entity(self, event: Event[EventStateChangedData]) -> None:
         old, new = event.data["old_state"], event.data["new_state"]
 
-        def matches(s: State | None) -> bool:
-            return s is not None and s.state.strip().lower() in self.pause_states
+        if not self.pause_states:
+            return
 
-        if matches(old) and not matches(new):
+        if self._pausing(old) and not self._pausing(new):  # only a known, non-matching state resumes
             # Stopped matching: rooms resume after a grace (the other system's setpoints stay).
             self.resume_at = dt_util.utcnow() + RESUME_GRACE
             self.rt.schedule_all(self.resume_at)
         self.rt.notify()
 
+    @callback
+    def _on_price(self, event: Event[EventStateChangedData]) -> None:
+        """The price advice changed: every room re-plans soon (no raise in hold back, no lower in boost)."""
+        for room_id in self.rt.rooms:
+            self.rt.decide_soon(room_id)
+
     async def async_set_pause(self, on: bool) -> None:
         self.rt.store.data.hub["pause_auto"] = bool(on)
-        self.rt.store.schedule_save()
+        await self.rt.store.async_save()  # safety state: saved at once, not debounced
         self.rt.notify()
         if not on:
             await self.rt.async_decide()
@@ -181,6 +208,9 @@ class AutoWriter:
             return "no_value"
         if abs(value - live) > MAX_STEP + EPS:
             return "too_big"
+        price = rt.price_now()
+        if (price == "hold_back" and value > live + EPS) or (price == "boost" and value < live - EPS):
+            return "price"
         lo = max(room.clamp_min, _num(state.attributes.get("min_temp")) or room.clamp_min)
         hi = min(room.clamp_max, _num(state.attributes.get("max_temp")) or room.clamp_max)
         if value < lo - EPS or value > hi + EPS:
@@ -195,41 +225,62 @@ class AutoWriter:
             return "daily_cap"
         return None
 
-    async def async_act(self, room_id: str, decision: Decision, now: datetime) -> datetime | None:
+    async def async_act(self, room_id: str, decision: Decision, now: datetime | None = None) -> datetime | None:
         """Write the decision's setpoint if (and only if) every re-check holds. Returns when to
-        check the room again because of the writer (a grace period ending), if earlier."""
-        if decision.action != "write":
+        check the room again because of the writer (a grace period ending), if earlier.
+
+        Time checks (graces, spacing, the daily cap) and the write log use the real time now, not
+        the decision's (an hourly decision's time is truncated to the hour). "Try again" allows
+        this one decision only, whether or not it writes."""
+        now = dt_util.utcnow()
+        stored = self.rt.store.room(room_id)
+        try:
+            if decision.action != "write":
+                return None
+            if (why := self.recheck(room_id, decision, now)) is not None:
+                self.skips[room_id] = (now, why)
+                _LOGGER.debug("Not writing %s for %s: %s", decision.setpoint, room_id, why)
+                if why == "startup":
+                    return self.grace_until
+                if why == "paused" and self.resume_at is not None and now < self.resume_at:
+                    return self.resume_at
+                return None
+            await self._async_write(room_id, decision, now)
             return None
-        if (why := self.recheck(room_id, decision, now)) is not None:
-            self.skips[room_id] = (now, why)
-            _LOGGER.debug("Not writing %s for %s: %s", decision.setpoint, room_id, why)
-            if why == "startup":
-                return self.grace_until
-            if why == "paused" and self.resume_at is not None and now < self.resume_at:
-                return self.resume_at
-            return None
-        await self._async_write(room_id, decision, now)
-        return None
+        finally:
+            stored.pop("write_retry", None)
 
     async def _async_write(self, room_id: str, decision: Decision, now: datetime) -> None:
         rt = self.rt
         room = rt.rooms[room_id]
         value = float(decision.setpoint)
         context = Context(parent_id=AUTO_PARENT_ID)
-        try:
-            await self.hass.services.async_call(
-                "climate", "set_temperature", {"entity_id": room.climate, "temperature": value},
-                blocking=True, context=context)
-        except (HomeAssistantError, ValueError) as err:
-            self._failed(room_id, f"the thermostat refused it: {err}")
-            return
+        # Logged before the call: spacing, the daily cap and echo recognition hold even when the
+        # call times out after the device acted. (A record isn't removed after a definite failure
+        # either; that only makes spacing and the cap stricter. Removing needs a core API.)
         rt.engines[room_id].record_write(now, value, context_id=context.id)
         rt.store.room(room_id)["engine"] = rt.engines[room_id].to_dict()
+        self._interfered.discard(room_id)
+        try:
+            async with asyncio.timeout(WRITE_TIMEOUT):
+                await self.hass.services.async_call(
+                    "climate", "set_temperature", {"entity_id": room.climate, "temperature": value},
+                    blocking=True, context=context)
+        except asyncio.CancelledError:
+            raise
+        except TimeoutError:
+            # Not a definite failure: the device may still act. The read-back decides.
+            _LOGGER.warning("Auto's write for %s didn't answer within %s s", room.name, WRITE_TIMEOUT)
+        except Exception as err:  # noqa: BLE001 - any error from the call counts as a failure
+            self._failed(room_id, f"the thermostat refused it: {err}")
+            await rt.store.async_save()
+            return
         self.skips.pop(room_id, None)
         why = next((r.text for r in decision.reasons if r.code != "write"), None)
         text = f"Auto set the thermostat to {value:.1f} °C" + (f": {why}" if why else "")
         rt.log_write(room, text, context)
         self._expect(room_id, value)
+        await rt.store.async_save()  # safety state: saved at once
 
     def _expect(self, room_id: str, value: float) -> None:
         """Check the thermostat shows the written value (or its rounding) a little later."""
@@ -248,10 +299,20 @@ class AutoWriter:
             tol = max((step or 0.5) / 2.0, ROUND_TOL) + EPS
             if live is not None and abs(live - value) <= tol:
                 self._succeeded(room_id)
+            elif room_id in self._interfered:
+                # Someone (or something) else changed the thermostat meanwhile: not our failure.
+                _LOGGER.debug("Read-back for %s skipped: the setpoint was changed by someone else", room_id)
             else:
                 self._failed(room_id, f"the thermostat shows {live} instead of {value:.1f}")
+            self._interfered.discard(room_id)
 
         self._readbacks[room_id] = async_call_later(self.hass, READBACK_DELAY, _check)
+
+    @callback
+    def on_thermostat_change(self, room_id: str, new: State | None) -> None:
+        """A room's thermostat changed: note when it wasn't our write (another context)."""
+        if room_id in self._readbacks and new is not None and new.context.parent_id != AUTO_PARENT_ID:
+            self._interfered.add(room_id)
 
     # --- failures --------------------------------------------------------------------------
 
@@ -265,12 +326,15 @@ class AutoWriter:
         if stored["write_failures"] >= MAX_FAILURES and not stored.get("writes_stopped"):
             stored["writes_stopped"] = {"since": dt_util.utcnow().isoformat(), "why": why,
                                         "config": config_hash(self._room_data(room_id))}
-            ir.async_create_issue(
-                self.hass, DOMAIN, issue_id(room_id), is_fixable=False, severity=ir.IssueSeverity.WARNING,
-                translation_key="writes_failed",
-                translation_placeholders={"room": self.rt.rooms[room_id].name, "why": why})
+            self._raise_issue(room_id, why)
         self.rt.store.schedule_save()
         self.rt.notify()
+
+    def _raise_issue(self, room_id: str, why: str) -> None:
+        ir.async_create_issue(
+            self.hass, DOMAIN, issue_id(room_id), is_fixable=False, severity=ir.IssueSeverity.WARNING,
+            translation_key="writes_failed",
+            translation_placeholders={"room": self.rt.rooms[room_id].name, "why": why})
 
     def _succeeded(self, room_id: str) -> None:
         stored = self.rt.store.room(room_id)

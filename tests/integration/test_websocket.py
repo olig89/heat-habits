@@ -129,8 +129,14 @@ async def test_everyone_can_report_and_set_the_mode(
     assert detail["result"]["reports"][0]["text"] == "reported too cold"
     assert detail["result"]["lessons"] == []
 
-    reply = await _call(client, type="heat_habits/set_mode", room_id=house["study"], mode="off")
-    assert reply["success"] and runtime.mode(house["study"]) == "off"
+    # HH-42: changing a room's mode, pausing and Try again are for admins only.
+    for msg in ({"type": "heat_habits/set_mode", "room_id": house["study"], "mode": "off"},
+                {"type": "heat_habits/set_pause", "on": True},
+                {"type": "heat_habits/retry_writes", "room_id": house["study"]}):
+        reply = await _call(client, **msg)
+        assert reply["error"]["code"] == "unauthorized", msg
+    assert runtime.mode(house["study"]) == "suggest" and not runtime.writer.pause_auto
+    await runtime.async_set_mode(house["study"], "off")
     reply = await _call(client, type="heat_habits/report", room_id=house["study"], feeling="too_warm")
     assert reply["error"]["code"] == "room_off"
     reply = await _call(client, type="heat_habits/report", room_id="attic", feeling="too_warm")
@@ -319,7 +325,7 @@ async def test_auto_confirmation_pause_and_try_again(hass: HomeAssistant, house,
     assert (await _call(client, type="heat_habits/set_pause", on=False))["success"]
     runtime.store.room(study)["writes_stopped"] = {"why": "x", "config": "?"}
     assert (await _call(client, type="heat_habits/retry_writes", room_id=study))["success"]
-    assert runtime.store.room(study)["write_retry"] is True
+    assert "write_retry" not in runtime.store.room(study)  # one decision only (HH-42)
 
 
 async def test_day_graph_and_next_change(

@@ -264,6 +264,7 @@ class HeatHabitsRuntime:
             return
         now = dt_util.utcnow()
         self.store.room(room_id)["mode"] = mode
+        await self.store.async_save()  # safety state: saved at once, not debounced
         if mode == MODE_OFF:
             self.states[room_id] = None
             self.store.schedule_save()
@@ -316,6 +317,8 @@ class HeatHabitsRuntime:
         target = self.raw if self.bootstrapped else self._live
         target.setdefault(entity_id, []).append(row)
         room_id = self._climates.get(entity_id)
+        if room_id is not None:
+            self.writer.on_thermostat_change(room_id, new)
         if room_id is not None and self.bootstrapped and _setpoint_or_mode_changed(event.data["old_state"], new):
             self._decide_soon(room_id)
 
@@ -468,6 +471,15 @@ class HeatHabitsRuntime:
 
     # --- decisions (HH-36) ---------------------------------------------------------------
 
+    def price_now(self) -> str | None:
+        """The hub's price advice now (hold_back, boost, normal or None)."""
+        return price_now(self.hass.states.get(self.hub.price_advice)) if self.hub.price_advice else None
+
+    @callback
+    def decide_soon(self, room_id: str) -> None:
+        if self.bootstrapped:
+            self._decide_soon(room_id)
+
     def engine_mode(self, room_id: str) -> str:
         """The mode the engine decides in (it plans in every mode, writes only in auto)."""
         return self.mode(room_id)
@@ -478,12 +490,12 @@ class HeatHabitsRuntime:
         if self._closed or not self.bootstrapped:
             return
         now = now or dt_util.utcnow()
-        price = price_now(self.hass.states.get(self.hub.price_advice)) if self.hub.price_advice else None
         rooms = [r for r in (room_ids if room_ids is not None else list(self.rooms)) if self.learning(r)]
         if not rooms:
             return
         recheck: dict[str, datetime] = {}
         async with self._lock:
+            price = self.price_now()  # read under the lock: the advice may have changed while waiting
             if self._sun is None:
                 self._sun = self.sun_inputs(now)
             snap = await self.hass.async_add_executor_job(self.snapshot, now, STEP_SPAN)
@@ -497,8 +509,11 @@ class HeatHabitsRuntime:
                     continue
                 self.decisions[room_id] = decision
                 self.store.room(room_id)["engine"] = saved
-                if (again := await self._async_act(room_id, decision, now)) is not None:
-                    recheck[room_id] = again
+                try:
+                    if (again := await self._async_act(room_id, decision, now)) is not None:
+                        recheck[room_id] = again
+                except Exception:  # one room's write trouble must not stop the others or their checks
+                    _LOGGER.exception("Heat Habits could not act for %s", self.rooms[room_id].name)
             self.store.schedule_save()
         for room_id in rooms:
             if (decision := self.decisions.get(room_id)) is not None:
