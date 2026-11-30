@@ -40,10 +40,11 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from .configs import hub_config, neighbour_areas, room_configs, used_entities
+from .graph import past_series
 from .const import CONF_OPEN_METEO, DEFAULT_OPEN_METEO, DOMAIN, SIGNAL_CHANGED
 from .core.engine import Decision, RoomEngine
 from .core.leak import leak_flags
-from .core.series import align, classify_context
+from .core.series import classify_context
 from .core.snapshot import Snapshot, build_snapshot
 from .core.types import ComfortReport, Feeling, HubConfig, Lesson, RoomConfig, RoomHistory, RoomState, SunInputs
 from .recorder_adapter import Bootstrap, async_read_rows, state_to_row
@@ -76,7 +77,6 @@ DECIDE_MIN_GAP = timedelta(minutes=1)
 DECIDE_FALLBACK = timedelta(hours=1)  # no next_check: the hourly step decides anyway
 FORECAST_AHEAD = timedelta(hours=6)   # a source with less forecast than this ahead counts as none
 PRICE_ADVICE = ("hold_back", "boost", "normal")
-TRACE_KEEP = timedelta(hours=26)  # the day graph's past: room temperature and feels-like per quarter hour
 
 
 def price_now(state: State | None) -> str | None:
@@ -214,6 +214,7 @@ class HeatHabitsRuntime:
                     engine = RoomEngine.from_dict(saved, room=room, hub=self.hub)
                 except (ValueError, KeyError, TypeError):
                     _LOGGER.exception("Could not restore what %s learnt; starting it afresh", room.name)
+            self.store.room(room_id).pop("trace", None)  # v0.2.0's own trace: the graph computes the past now
             self.engines[room_id] = engine or RoomEngine(room, self.hub)
             self.states[room_id] = self.engines[room_id].last_state if self.learning(room_id) else None
             self._logged.update((room_id, x.time) for x in self.engines[room_id].lessons)
@@ -595,7 +596,6 @@ class HeatHabitsRuntime:
     def _stepped(self, room_id: str, state: RoomState, saved: dict[str, Any], *, log: bool = True) -> None:
         self.states[room_id] = state
         self.store.room(room_id)["engine"] = saved
-        self._trace(room_id, state)
         new = tuple(x for x in state.new_lessons if (room_id, x.time) not in self._logged)
         if not log:
             self._logged.update((room_id, x.time) for x in new)
@@ -615,25 +615,25 @@ class HeatHabitsRuntime:
             return
         self.leaks = {r: f.to_dict() for r, f in flags.items()}
 
-    def _trace(self, room_id: str, state: RoomState) -> None:
-        """Keep the room's temperature and feels-like for the day graph: one point per quarter
-        hour (a later step in the same quarter replaces it), 26 h, in the store."""
-        t_room = state.blend.t_room if state.blend else None
-        feels = state.feels_like.value if state.feels_like else None
-        if t_room is None and feels is None:
-            return
-        stored = self.store.room(room_id)
-        trace = [p for p in stored.get("trace", ()) if datetime.fromisoformat(p[0]) >= state.time - TRACE_KEEP]
-        quarter = align(state.time)
-        trace = [p for p in trace if align(datetime.fromisoformat(p[0])) != quarter]
-        trace.append([state.time.isoformat(), None if t_room is None else round(t_room, 2),
-                      None if feels is None else round(feels, 2)])
-        trace.sort(key=lambda p: p[0])
-        stored["trace"] = trace
+    async def async_past(self, room_id: str, now: datetime, span: timedelta) -> list[tuple[datetime, float | None, float | None]]:
+        """The day graph's past for a room: room temperature and feels-like per quarter hour over
+        ``span``, computed from the stored history (``graph.past_series``) in an executor job."""
+        room = self.rooms[room_id]
+        biases = self.engines[room_id].biases
+
+        def job() -> list[tuple[datetime, float | None, float | None]]:
+            snap = self.snapshot(now, span + timedelta(hours=1))
+            return past_series(room, self.hub, self.history(snap, room_id), biases, start=now - span, end=now)
+
+        async with self._lock:  # the snapshot reads the store, which steps change
+            return await self.hass.async_add_executor_job(job)
 
     def setpoint_history(self, room_id: str, start: datetime) -> list[tuple[datetime, float | None]]:
-        """The thermostat's setpoint since ``start`` (and the one in force then), from the raw rows."""
-        rows = trim_rows([r for r in self.raw.get(self.rooms[room_id].climate, ())], start)
+        """The thermostat's setpoint since ``start`` (and the one in force then): the stored
+        quarters where the raw rows don't reach (after a restart, or past the recorder's purge)."""
+        climate = self.rooms[room_id].climate
+        rows = merge_rows(self.store.rows([climate]), {climate: self.raw.get(climate, [])} if self.raw.get(climate) else {})
+        rows = trim_rows(rows.get(climate, []), start)
         out: list[tuple[datetime, float | None]] = []
         for r in rows:
             v = r.get("setpoint")

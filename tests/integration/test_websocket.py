@@ -349,12 +349,65 @@ async def test_day_graph_and_next_change(
     steps = graph["plan"]["steps"]
     assert len(steps) == 48 and {"time", "setpoint", "target", "t_room", "weak"} <= steps[0].keys()
     assert graph["plan"]["made_at"] <= graph["now"]
-    # The trace is kept in the store, one point per quarter hour.
-    trace = runtime.store.room(study)["trace"]
-    assert len({p[0][:15] for p in trace}) == len(trace)
     # The room's next change (None when the plan is flat).
     room = None
     await client.send_json_auto_id({"type": "heat_habits/subscribe"})
     await client.receive_json()
     room = (await client.receive_json())["event"]["rooms"][0]
     assert "next" in room and "auto" in room
+
+
+async def test_day_graph_past_from_stored_quarters(hass: HomeAssistant, hass_ws_client) -> None:
+    """HH-44: the last 24 h come from Heat Habits' stored history, so a room with stored
+    quarters gets both past lines in full, even when it only just started (no steps yet)."""
+    import math
+
+    from homeassistant.util import dt as dt_util
+
+    from custom_components.heat_habits.core.snapshot import build_snapshot
+    from custom_components.heat_habits.core.types import HubConfig, RoomConfig
+
+    now = dt_util.utcnow()
+    for e, v in (("sensor.room_air", "20.5"), ("sensor.outdoor_temperature", "2.0")):
+        hass.states.async_set(e, v)
+    hass.states.async_set("climate.room", "heat", {"temperature": 21.0, "current_temperature": 20.6,
+                                                  "hvac_action": "idle"})
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="Heat Habits", data={"outdoor": "sensor.outdoor_temperature"},
+        options={"clamp_min": 16.0, "clamp_max": 26.0, "step": 0.5, "open_meteo": False},
+        subentries_data=[ConfigSubentryData(
+            data={"room_id": "room", "name": "Room", "climate": "climate.room",
+                  "temperature_sources": ["sensor.room_air"]},
+            subentry_type=SUBENTRY_ROOM, title="Room", unique_id="room")])
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    runtime = entry.runtime_data
+
+    # 30 h of made-up history, stored as 15-min quarters up to 10 min ago (as after a restart:
+    # the recorder had nothing, the store has it all).
+    start = now - timedelta(hours=30)
+    rows: dict[str, list[dict]] = {"sensor.room_air": [], "sensor.outdoor_temperature": [], "climate.room": []}
+    for k in range(30 * 4):
+        t = start + k * timedelta(minutes=15)
+        air = 20.5 + 0.6 * math.sin(k / 12)
+        rows["sensor.room_air"].append({"time": t, "state": f"{air:.2f}"})
+        rows["sensor.outdoor_temperature"].append({"time": t, "state": "2.0"})
+        rows["climate.room"].append({"time": t, "state": "heat", "hvac_mode": "heat", "setpoint": 21.0,
+                                     "current_temperature": round(air + 0.1, 2),
+                                     "hvac_action": "heating" if k % 3 else "idle", "context": "unknown"})
+    room = RoomConfig(room_id="room", name="Room", climate="climate.room", temperature_sources=("sensor.room_air",))
+    hub = HubConfig(latitude=50.0, longitude=10.0, tz="UTC", outdoor="sensor.outdoor_temperature")
+    snap = build_snapshot(hub, [room], rows, start=start, end=now - timedelta(minutes=10))
+    runtime.store.data.saved_through = None
+    runtime.store.add_history(snap, through=now - timedelta(minutes=10))
+    runtime.raw = {}  # nothing fresh: the past must come from the store
+
+    client = await hass_ws_client(hass)
+    graph = (await _call(client, type="heat_habits/day_graph", room_id="room"))["result"]
+    t_room = [v for _, v in graph["past"]["t_room"] if v is not None]
+    feels = [v for _, v in graph["past"]["feels_like"] if v is not None]
+    assert len(t_room) >= 90 and len(feels) >= 90  # every quarter hour of the last day (24 h = 96)
+    assert min(t_room) > 19.5 and max(t_room) < 21.5
+    assert [v for _, v in graph["past"]["setpoint"]] == [21.0]  # from the stored quarters too
+    assert graph["past"]["t_room"][0][0] >= graph["start"] and graph["past"]["t_room"][-1][0] <= graph["now"]
