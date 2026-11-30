@@ -123,6 +123,8 @@ const GRAPH_LEGEND = `<div class="legend">
 </div>`;
 
 function dayGraph(g, W) {
+  if (!g || !g.start || !g.end || !g.now) return `<div class="meta">No graph yet.</div>`;
+  const past = g.past || {};
   const H = W < 480 ? 190 : 230;
   const L = 34, R = 10, T = 10, B = 24;
   const t0 = Date.parse(g.start), t1 = Date.parse(g.end), now = Date.parse(g.now);
@@ -130,7 +132,7 @@ function dayGraph(g, W) {
   const steps = g.plan?.steps || [];
   const stepEnd = (i) => (i + 1 < steps.length ? steps[i + 1].time : new Date(Date.parse(steps[i].time) + 900000).toISOString());
   const vals = [];
-  for (const k of ["t_room", "feels_like", "setpoint"]) for (const [, v] of g.past[k] || []) if (v != null) vals.push(v);
+  for (const k of ["t_room", "feels_like", "setpoint"]) for (const [, v] of past[k] || []) if (v != null) vals.push(v);
   for (const s of steps) {
     for (const v of [s.setpoint, s.t_room]) if (v != null) vals.push(v);
     if (s.target != null) vals.push(s.target - g.band, s.target + g.band);
@@ -201,9 +203,9 @@ function dayGraph(g, W) {
     parts.push(`<path d="${line(steps.map((s, i) => [stepEnd(i), s.t_room]))}" fill="none" stroke="${G_COL.room}" stroke-width="1.5" stroke-dasharray="4 3" opacity="0.8"/>`);
   }
   // The last day: setpoint, feels-like, room temperature.
-  parts.push(`<path d="${stepped(g.past.setpoint || [], nowIso)}" fill="none" stroke="${G_COL.setpoint}" stroke-width="2"/>`);
-  parts.push(`<path d="${line(g.past.feels_like || [])}" fill="none" stroke="${G_COL.feels}" stroke-width="2"/>`);
-  parts.push(`<path d="${line(g.past.t_room || [])}" fill="none" stroke="${G_COL.room}" stroke-width="2"/>`);
+  parts.push(`<path d="${stepped(past.setpoint || [], nowIso)}" fill="none" stroke="${G_COL.setpoint}" stroke-width="2"/>`);
+  parts.push(`<path d="${line(past.feels_like || [])}" fill="none" stroke="${G_COL.feels}" stroke-width="2"/>`);
+  parts.push(`<path d="${line(past.t_room || [])}" fill="none" stroke="${G_COL.room}" stroke-width="2"/>`);
   // Now.
   const xn = x(nowIso);
   parts.push(`<line x1="${f(xn)}" x2="${f(xn)}" y1="${T}" y2="${H - B}" stroke="${G_COL.text}" stroke-width="1.5"/>`);
