@@ -7,7 +7,7 @@
 
 // Must match manifest.json and const.py VERSION (a test checks). Compared with the running
 // integration so a tab still holding old page code after an update says so.
-const PANEL_VERSION = "0.2.1";
+const PANEL_VERSION = "0.2.2";
 
 const MODE_LABEL = { off: "Off", suggest: "Suggest", auto: "Auto" };
 const MODE_HELP = {
