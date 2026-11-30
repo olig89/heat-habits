@@ -47,6 +47,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
             "reports": [r.to_dict() for r in engine.reports] if engine else [],
             "state": state.to_dict() if state else None,
             "decision": d.to_dict() if (d := runtime.decisions.get(room_id)) is not None else None,
+            "leak": runtime.leaks.get(room_id),
         }
     return async_redact_data({
         "entry": {

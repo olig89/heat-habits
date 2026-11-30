@@ -172,8 +172,10 @@ class HeatingEffectSensor(RoomEntity, SensorEntity):
         fit = self.runtime.engines[self.room.room_id].fit
         if fit is None:
             return None
+        leak = self.runtime.leaks.get(self.room.room_id)
         return {"reason": fit.reason, "days_used": _r(fit.days_used, 1), "r2": _r(fit.r2),
-                "lag_minutes": round(fit.lag.total_seconds() / 60) if fit.lag is not None else None}
+                "lag_minutes": round(fit.lag.total_seconds() / 60) if fit.lag is not None else None,
+                "loses_heat_fast": leak["text"] if leak else None}
 
 
 class AgreementSensor(RoomEntity, SensorEntity):
