@@ -158,12 +158,14 @@ def test_thermostat_rounding_does_not_cause_rewrites():
     assert d.action == "none" and d.reasons[0].code == "rounded"
 
 
-def test_storage_migrates_from_version_2():
+def test_storage_stays_version_2_with_optional_auto_keys():
+    # HH-43: the Auto keys only add to version 2, so v0.1.x (which refuses a newer version) still
+    # loads a v0.2 store and keeps what was learnt; and v0.2 loads a v0.1.x store without them.
     eng = engine(build())
     data = eng.to_dict()
-    assert data["version"] == 3 and {"hold", "last_write", "write_log", "plan"} <= set(data)
+    assert data["version"] == 2 and {"hold", "last_write", "write_log", "plan"} <= set(data)
     old = {k: v for k, v in data.items() if k not in ("hold", "last_write", "write_log", "plan", "hold_seen",
-                                                    "low_weight")} | {"version": 2}
+                                                    "low_weight")}
     back = RoomEngine.from_dict(old, room=room(), hub=HUB)
     assert back.plan is None and back.hold is None and back.write_log == ()
     assert back.lessons == eng.lessons
@@ -254,3 +256,32 @@ def test_never_writes_in_a_weak_slot():
     st = AutoState(plan=Plan(made_at=start, steps=steps, changes=((start, 22.0),)))
     assert decide_at(st, at(MONDAY, 6, 30), 20.0).reasons[0].code == "weak"
     assert decide_at(st, at(MONDAY, 7, 0), 20.0).action == "write"
+
+
+def test_a_setpoint_left_outside_the_limits_is_left_alone():
+    # HH-43: an away mode left 15.0 with a 16.0 minimum: no 1 K "step" back in, no retry loop.
+    st = AutoState(plan=flat_plan(at(MONDAY, 6), 21.0))
+    d = decide_at(st, at(MONDAY, 6), 15.0)
+    assert d.action == "none" and d.reasons[0].code == "out_of_range"
+    assert d.reasons[0].text == "the setpoint 15.0 is below the lowest 16.0: Auto leaves it as it is"
+    d = decide_at(st, at(MONDAY, 6), 24.0, hi=23.0)
+    assert d.reasons[0].code == "out_of_range" and "above the highest 23.0" in d.reasons[0].text
+    assert decide_at(st, at(MONDAY, 6), 16.0).action == "write"  # back in range: Auto resumes
+
+
+def test_an_unconfirmed_write_has_a_wider_echo_window():
+    late = SetpointChange(time=at(MONDAY, 6, 25), old=20.5, new=21.0, source=AUTO)
+    assert not is_echo(late, [WriteRecord(time=at(MONDAY, 6), value=21.0)], step=0.5)
+    unconfirmed = WriteRecord(time=at(MONDAY, 6), value=21.0, confirmed=False)
+    assert is_echo(late, [unconfirmed], step=0.5)
+    assert not is_echo(replace_time(late, at(MONDAY, 6, 31)), [unconfirmed], step=0.5)
+    assert WriteRecord.from_dict(unconfirmed.to_dict()) == unconfirmed
+    assert WriteRecord.from_dict({"time": at(MONDAY, 6).isoformat(), "value": 21.0}).confirmed  # older stores
+    eng = engine(build())
+    eng.record_write(at(MONDAY, 6), 21.0, confirmed=False)
+    assert eng.write_log[-1].confirmed is False
+
+
+def replace_time(change, t):
+    from dataclasses import replace
+    return replace(change, time=t)

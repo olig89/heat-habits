@@ -31,6 +31,7 @@ from .types import ChangeSource, Reason, SetpointChange
 
 HOLD_MIN = timedelta(hours=2)
 ECHO_WINDOW = timedelta(minutes=10)
+ECHO_WINDOW_UNCONFIRMED = timedelta(minutes=30)  # a write the thermostat didn't read back yet (HH-43)
 WRITE_SPACING = timedelta(minutes=15)
 MAX_WRITES_PER_DAY = 8
 MAX_STEP = 0.5
@@ -47,13 +48,16 @@ class WriteRecord:
     time: datetime
     value: float
     context_id: str | None = None
+    confirmed: bool = True       # False: not read back yet; its echo window is ECHO_WINDOW_UNCONFIRMED
 
     def to_dict(self) -> dict[str, Any]:
-        return {"time": self.time.isoformat(), "value": self.value, "context_id": self.context_id}
+        return {"time": self.time.isoformat(), "value": self.value, "context_id": self.context_id,
+                "confirmed": self.confirmed}
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> WriteRecord:
-        return cls(time=datetime.fromisoformat(d["time"]), value=float(d["value"]), context_id=d.get("context_id"))
+        return cls(time=datetime.fromisoformat(d["time"]), value=float(d["value"]), context_id=d.get("context_id"),
+                   confirmed=bool(d.get("confirmed", True)))
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -122,16 +126,20 @@ class AutoState:
                    seen=datetime.fromisoformat(d["hold_seen"]) if d.get("hold_seen") else None,
                    low_weight=[datetime.fromisoformat(t) for t in d.get("low_weight") or ()])
 
-    def record_write(self, time: datetime, value: float, context_id: str | None = None) -> None:
-        self.write_log.append(WriteRecord(time=time, value=round(value, 3), context_id=context_id))
+    def record_write(self, time: datetime, value: float, context_id: str | None = None, *,
+                     confirmed: bool = True) -> None:
+        self.write_log.append(WriteRecord(time=time, value=round(value, 3), context_id=context_id,
+                                          confirmed=confirmed))
         self.write_log = [w for w in self.write_log if w.time >= time - LOG_KEEP]
 
 
 def is_echo(change: SetpointChange, log: Sequence[WriteRecord], *, step: float) -> bool:
     """Our own write coming back: a change to the written value, or to the thermostat's rounding
-    of it (within half a step, at least ROUND_TOL), within ECHO_WINDOW after a write."""
+    of it (within half a step, at least ROUND_TOL), within ECHO_WINDOW after a write
+    (ECHO_WINDOW_UNCONFIRMED after one the thermostat hadn't read back)."""
     tol = max(step / 2.0, ROUND_TOL) + 1e-9
-    return any(w.time <= change.time <= w.time + ECHO_WINDOW and abs(change.new - w.value) <= tol for w in log)
+    return any(w.time <= change.time <= w.time + (ECHO_WINDOW if w.confirmed else ECHO_WINDOW_UNCONFIRMED)
+               and abs(change.new - w.value) <= tol for w in log)
 
 
 def round_step(value: float, step: float) -> float:
@@ -201,6 +209,11 @@ def choose(state: AutoState, *, now: datetime, mode: str, paused: bool, live: fl
         text = f"holding {who} change to {hold.setpoint:.1f} until {hold.until.astimezone(zone(tz)):%H:%M}"
         return Decision(time=now, action="hold", assumed_setpoint=live, hold_until=hold.until,
                         next_check=hold.until, reasons=(Reason(code="hold", text=text),), plan=plan)
+    if live < lo - 1e-9 or live > hi + 1e-9:
+        # Someone else (an away mode, say) left it outside the limits: stepping back in would take
+        # more than one write's worth, so Auto leaves it until a person or the other system moves it.
+        side = f"below the lowest {lo:.1f}" if live < lo else f"above the highest {hi:.1f}"
+        return none("out_of_range", f"the setpoint {live:.1f} is {side}: Auto leaves it as it is")
     if plan is None or now - plan.made_at > PLAN_MAX_AGE:
         return none("no_plan", "no current plan")
     target = plan.setpoint_at(now)

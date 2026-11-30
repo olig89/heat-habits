@@ -129,7 +129,9 @@ def _report_key(r: ComfortReport) -> str:
 class RoomEngine:
     """One room's learning state. Only this class holds state; the models are pure."""
 
-    STORAGE_VERSION = 3  # 2 (HH-24): frozen defaults remade; 3 (HH-33): Auto's hold, writes and plan
+    # 2 (HH-24): frozen defaults remade. Auto's state (HH-33) only adds keys, which older versions
+    # ignore, so it stays 2 (HH-43): a downgrade to v0.1.x keeps what was learnt.
+    STORAGE_VERSION = 2
 
     def __init__(self, room: RoomConfig, hub: HubConfig) -> None:
         self._room = room
@@ -493,9 +495,12 @@ class RoomEngine:
         return choose(st, now=now, mode=mode, paused=paused, live=live, step=step, lo=lo, hi=hi,
                       tz=self._hub.tz)
 
-    def record_write(self, time: datetime, value: float, *, context_id: str | None = None) -> None:
-        """The HA layer wrote ``value`` (after its own re-check): the write log and last write."""
-        self._auto.record_write(time, value, context_id)
+    def record_write(self, time: datetime, value: float, *, context_id: str | None = None,
+                     confirmed: bool = True) -> None:
+        """The HA layer wrote ``value`` (after its own re-check): the write log and last write.
+        ``confirmed=False`` when the thermostat didn't read it back yet: its echo is then
+        recognised for ``ECHO_WINDOW_UNCONFIRMED`` (30 min) instead of 10 min (HH-43)."""
+        self._auto.record_write(time, value, context_id, confirmed=confirmed)
 
     def _make_plan(self, view: _View, now: datetime, live: float, *, price_now: str | None, step: float,
                    lo: float, hi: float) -> Plan:
@@ -641,6 +646,7 @@ def _migrate(data: dict[str, Any]) -> dict[str, Any]:
         # HH-24: a version-1 frozen default could anchor on the room's own temperature instead of
         # the setpoint. Drop it and the preferences fitted on it; the next step remakes both.
         data |= {"default": None, "preferences": None}
-    # Version 2 -> 3 (HH-33): Auto's hold, write log and plan are new; from_dict starts them empty.
+    # Auto's hold, write log and plan (HH-33) are optional keys within version 2: absent, from_dict
+    # starts them empty; v0.1.x ignores them. Bump the version only for a change older code can't read.
     data["version"] = RoomEngine.STORAGE_VERSION
     return data
